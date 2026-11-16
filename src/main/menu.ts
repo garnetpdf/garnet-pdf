@@ -77,6 +77,7 @@ function macMenu({
         separator,
         item('Save', 'view.save', 'Command+S', doc),
         item('Save As…', 'view.saveAs', 'Shift+Command+S', doc),
+        { label: 'Export', submenu: [item('Word document (.docx)…', 'word.export', undefined, doc)] },
         separator,
         item('Print…', 'view.print', 'Command+P', doc),
         separator,

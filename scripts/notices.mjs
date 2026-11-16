@@ -17,6 +17,10 @@ const compiledIn = [
   'harfbuzzjs',
   'bidi-js',
   'electron',
+  // the Word export's writer, and the zip and name libraries it is built with
+  'docx',
+  'fflate',
+  'docx/node_modules/nanoid',
 ];
 // Every installed copy of a production package, nested ones too: a library can be present in two versions.
 const installed = execFileSync('npm', ['ls', '--omit=dev', '--all', '--parseable'], {
@@ -48,7 +52,37 @@ const SOURCE = {
     'https://cgit.ghostscript.com/mupdf.git/ (mirror: https://github.com/ArtifexSoftware/mupdf); ' +
     'JavaScript package: https://www.npmjs.com/package/mupdf',
 };
+// Code of other authors compiled into a package's own files, with no package of its own to list.
+const INSIDE = {
+  docx: [
+    'The docx library carries code of other authors inside its own files, under the MIT licence: the event',
+    'emitter of the events package, version 3 (https://github.com/browserify/events), and a stream adapted from',
+    "stream-browserify 3.0.0's base Stream and pipe (https://github.com/browserify/stream-browserify).",
+    '',
+    'Copyright Joyent, Inc. and other Node contributors.',
+    'Copyright (c) James Halliday',
+    '',
+    'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and',
+    'associated documentation files (the "Software"), to deal in the Software without restriction, including',
+    'without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell',
+    'copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the',
+    'following conditions:',
+    '',
+    'The above copyright notice and this permission notice shall be included in all copies or substantial',
+    'portions of the Software.',
+    '',
+    'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT',
+    'LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO',
+    'EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER',
+    'IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR',
+    'THE USE OR OTHER DEALINGS IN THE SOFTWARE.',
+    '',
+    'The licence of docx itself:',
+    '',
+  ],
+};
 const EXTRA = {
+  ...INSIDE,
   mupdf: [
     'Copyright (C) Artifex Software, Inc.',
     'Garnet PDF uses this package with one change, made on 15 November 2026: in source/fitz/random.c the',

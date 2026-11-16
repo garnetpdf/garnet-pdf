@@ -60,6 +60,8 @@ export interface Paragraph {
   text: string;
   readOnly: boolean;
   reason?: string;
+  /** Some of its lines run at an angle or from top to bottom (see `tilted` below): they do not read level. */
+  turned?: boolean;
   invisible: boolean;
   boxTag?: string;
   autoWidth?: boolean;
@@ -118,9 +120,15 @@ interface Cluster {
   text: string;
   x: number;
   span?: string;
+  run: TextRun;
+}
+/** A piece of a line in reading order, with the run it is drawn in: the Word export reads each piece's look. */
+export interface LinePiece {
+  text: string;
+  run: TextRun;
 }
 /** PDF glyphs are often painted in visual order; reconstruct RTL clusters and LTR islands. */
-function logicalRTL(runs: TextRun[]): string {
+function logicalRTLPieces(runs: TextRun[]): LinePiece[] {
   const glyphs = runs.flatMap((run) => run.glyphs.map((g) => ({ glyph: g, run })));
   const clusters: Cluster[] = [];
   const seenSpans = new Set<string>();
@@ -132,6 +140,7 @@ function logicalRTL(runs: TextRun[]): string {
           text: run.actualText ?? run.text,
           x: glyph.origin[0],
           span: run.actualTextSpan,
+          run,
         });
         seenSpans.add(run.actualTextSpan);
       }
@@ -146,7 +155,7 @@ function logicalRTL(runs: TextRun[]): string {
       next?.glyph.unicode === 'ل' &&
       Math.abs(next.glyph.origin[0] - glyph.origin[0]) < 0.11
     ) {
-      clusters.push({ text: `ل${glyph.unicode}`, x: glyph.origin[0] });
+      clusters.push({ text: `ل${glyph.unicode}`, x: glyph.origin[0], run });
       i++;
       continue;
     }
@@ -156,11 +165,22 @@ function logicalRTL(runs: TextRun[]): string {
       Math.abs(clusters[clusters.length - 1].x - glyph.origin[0]) < 0.11
     ) {
       clusters[clusters.length - 1].text += glyph.unicode;
-    } else clusters.push({ text: glyph.unicode, x: glyph.origin[0] });
+    } else clusters.push({ text: glyph.unicode, x: glyph.origin[0], run });
   }
   // Descending position is RTL reading order. Equal positions keep source order.
   clusters.sort((a, b) => b.x - a.x);
   const kind = clusters.map((c) => (arabic.test(c.text) ? 'R' : latin.test(c.text) ? 'L' : null));
+  // Numbers set apart by spaces read from right to left, each number from left to right: "الهاتف 0100 000 0000"
+  // shows as "0000 000 0100 الهاتف". A space between two numbers splits the island, unless a Latin word stands
+  // in the same stretch between Arabic letters (then the numbers belong to it, as in "Ltd 2026").
+  const strong = [...kind];
+  const numbersOnly = (from: number, to: number) => {
+    let a = from;
+    while (a > 0 && strong[a - 1] !== 'R') a--;
+    let b = to;
+    while (b < strong.length && strong[b] !== 'R') b++;
+    return clusters.slice(a, b).every((c) => !/\p{L}/u.test(c.text));
+  };
   // Neutrals within an LTR island, including the hyphens and slashes in dates,
   // should retain the island's LTR order.
   for (let i = 0; i < kind.length;) {
@@ -170,8 +190,9 @@ function logicalRTL(runs: TextRun[]): string {
     }
     let end = i;
     while (end < kind.length && !kind[end]) end++;
-    const assigned =
-      i > 0 && end < kind.length && kind[i - 1] === 'L' && kind[end] === 'L' ? 'L' : 'R';
+    const between = i > 0 && end < kind.length && kind[i - 1] === 'L' && kind[end] === 'L';
+    const spaced = clusters.slice(i, end).some((c) => /\s/u.test(c.text));
+    const assigned = between && !(spaced && numbersOnly(i, end)) ? 'L' : 'R';
     kind.fill(assigned, i, end);
     i = end;
   }
@@ -181,10 +202,19 @@ function logicalRTL(runs: TextRun[]): string {
     if (kind[i] === 'L') clusters.splice(i, end - i, ...clusters.slice(i, end).reverse());
     i = end;
   }
-  return clusters.map((c) => c.text).join('');
+  return clusters.map((c) => ({ text: c.text, run: c.run }));
+}
+function logicalRTL(runs: TextRun[]): string {
+  return logicalRTLPieces(runs)
+    .map((piece) => piece.text)
+    .join('');
 }
 
-function logicalLine(runs: TextRun[], dir: TextDirection, spaceAfter?: TextRun): string {
+/**
+ * The text of a line in reading order, piece by piece. Joined, the pieces are the line's text (see
+ * `logicalLine`); each keeps the run it comes from, so its font, size and colour can be read.
+ */
+export function linePieces(runs: TextRun[], dir: TextDirection, spaceAfter?: TextRun): LinePiece[] {
   // Our own spans are written in logical order with per-span ActualText.
   // Geometry reordering would reverse whole script/style spans a second time.
   if (
@@ -193,33 +223,46 @@ function logicalLine(runs: TextRun[], dir: TextDirection, spaceAfter?: TextRun):
     )
   ) {
     const seen = new Set<string>();
-    return [...runs]
-      .sort((a, b) => a.z - b.z)
-      .map((r) => {
-        if (seen.has(r.actualTextSpan!)) return '';
-        seen.add(r.actualTextSpan!);
-        return r.actualText ?? r.text;
-      })
-      .join('');
+    const pieces: LinePiece[] = [];
+    for (const r of [...runs].sort((a, b) => a.z - b.z)) {
+      if (seen.has(r.actualTextSpan!)) continue;
+      seen.add(r.actualTextSpan!);
+      const text = r.actualText ?? r.text;
+      if (text) pieces.push({ text, run: r });
+    }
+    return pieces;
   }
-  if (dir === 'rtl') return logicalRTL(runs);
+  if (dir === 'rtl') return logicalRTLPieces(runs);
   const seen = new Set<string>();
+  const pieces: LinePiece[] = [];
   let text = '';
   // `spaceAfter`: the number of a heading or list item, put at a distance from its text without a space
   // letter. The distance is read as the space it stands for: "1. Introduction", not "1.Introduction".
-  let space = false;
+  let space: TextRun | undefined;
   for (const run of runs) {
     let piece = run.actualText ?? run.text;
     if (run.actualTextSpan) {
       if (seen.has(run.actualTextSpan)) piece = '';
       else seen.add(run.actualTextSpan);
     }
-    if (space && piece && !/\s$/u.test(text) && !/^\s/u.test(piece)) text += ' ';
-    if (piece) space = false;
+    if (space && piece && !/\s$/u.test(text) && !/^\s/u.test(piece)) {
+      pieces.push({ text: ' ', run: space });
+      text += ' ';
+    }
+    if (piece) {
+      space = undefined;
+      pieces.push({ text: piece, run });
+    }
     text += piece;
-    if (run === spaceAfter) space = true;
+    if (run === spaceAfter) space = run;
   }
-  return text;
+  return pieces;
+}
+
+function logicalLine(runs: TextRun[], dir: TextDirection, spaceAfter?: TextRun): string {
+  return linePieces(runs, dir, spaceAfter)
+    .map((piece) => piece.text)
+    .join('');
 }
 
 function lineDirection(runs: TextRun[]): TextDirection {
@@ -767,16 +810,47 @@ function detectLayoutParagraphs(model: PageModel, stood?: StoodPlaces): Paragrap
     const place = tag ? stood?.get(tag) : undefined;
     return place ? [place[0], place[2]] : [run.pageBBox[0], run.pageBBox[2]];
   };
+  // Narrower gaps between two long stretches of text on a row, where columns of justified text are set closer than
+  // two letter heights (see below).
+  const narrow: { x: number; left: number; y: number; size: number }[] = [];
   const columnStarts = baselineRows.flatMap((row) => {
     const ordered = row
       .map((run) => ({ run, extent: extentOf(run) }))
       .sort((a, b) => a.extent[0] - b.extent[0]);
     let reach = ordered[0]?.extent[1] ?? 0;
-    return ordered.slice(1).flatMap(({ run, extent }) => {
+    let from = ordered[0]?.extent[0] ?? 0;
+    let waiting: typeof narrow = [];
+    const settle = () => {
+      for (const gap of waiting) if (reach - gap.x >= gap.size * 6) narrow.push(gap);
+      waiting = [];
+    };
+    const starts = ordered.slice(1).flatMap(({ run, extent }) => {
       const separate = extent[0] - reach > drawnSize(run) * 2;
+      if (separate) {
+        settle();
+        from = extent[0];
+      } else if (extent[0] - reach > drawnSize(run) * 0.6 && reach - from >= drawnSize(run) * 6)
+        waiting.push({ x: extent[0], left: reach, y: run.pageBBox[1], size: drawnSize(run) });
       reach = Math.max(reach, extent[1]);
       return separate ? [{ x: extent[0], y: run.pageBBox[1], size: drawnSize(run) }] : [];
     });
+    settle();
+    return starts;
+  });
+  // Two columns of justified text with a narrow gutter: the lines on both sides of the gap end and start at the same
+  // two places, row after row. Such a gap is a column start when two rows near it have the same one. (The gaps between
+  // the words of a line never line up so from one line to the next, and a number or a label is no long stretch of
+  // text.) Without this the lines of the two columns were read as one line each, the columns interleaved.
+  narrow.sort((p, q) => p.x - q.x);
+  narrow.forEach((gap, i) => {
+    let alike = 0;
+    for (let k = i - 1; k >= 0 && gap.x - narrow[k].x <= gap.size * 0.25; k--)
+      if (narrow[k].y !== gap.y && Math.abs(narrow[k].left - gap.left) <= gap.size * 0.25)
+        alike += Math.abs(narrow[k].y - gap.y) <= gap.size * 4 ? 1 : 0;
+    for (let k = i + 1; k < narrow.length && narrow[k].x - gap.x <= gap.size * 0.25; k++)
+      if (narrow[k].y !== gap.y && Math.abs(narrow[k].left - gap.left) <= gap.size * 0.25)
+        alike += Math.abs(narrow[k].y - gap.y) <= gap.size * 4 ? 1 : 0;
+    if (alike >= 2) columnStarts.push({ x: gap.x, y: gap.y, size: gap.size });
   });
   // Column starts by x, so a run is compared only with the starts near its own left edge.
   const columnsByX = columnStarts.every((c) => Number.isFinite(c.x))
@@ -999,6 +1073,7 @@ function detectLayoutParagraphs(model: PageModel, stood?: StoodPlaces): Paragrap
             : undefined,
       invisible: line.runs.every((r) => r.renderMode === 3),
       boxTag,
+      ...(vertical(line) || tilted(line) ? { turned: true } : {}),
     };
   };
   const addToParagraph = (candidate: Paragraph, line: ParagraphLine) => {
@@ -1022,6 +1097,7 @@ function detectLayoutParagraphs(model: PageModel, stood?: StoodPlaces): Paragrap
       if (inset > 0.5 && inset <= drawnSize(first.runs[0]) * 2) candidate.hangingIndent = inset;
     }
     candidate.invisible = candidate.invisible && line.runs.every((r) => r.renderMode === 3);
+    if (vertical(line) || tilted(line)) candidate.turned = true;
     if (vertical(line)) {
       candidate.readOnly = true;
       candidate.reason = verticalReason;

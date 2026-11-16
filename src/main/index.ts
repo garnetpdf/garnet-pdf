@@ -13,6 +13,7 @@ import { printPageLayout } from './print-layout';
 import { openFiles, registerPageFiles } from './page-files';
 import { registerSignStore } from './ipc/sign-store';
 import { registerP4bIpc } from './ipc/p4b-files';
+import { registerWordIpc } from './ipc/word-files';
 import { NOTHING_KNOWN, registerSpellingIpc, Spelling, textMenuData } from './spelling';
 import { updateQuestion } from './updates';
 import { applyMenu } from './menu';
@@ -666,6 +667,7 @@ async function printPages(request: PrintRequest): Promise<void> {
 
 function registerIpc(): void {
   registerP4bIpc(handle, () => mainWindow, (path) => fileStore.isOpenInTab(path));
+  registerWordIpc(handle, () => mainWindow);
   handle('open-dialog', empty, async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openFile', 'multiSelections'],

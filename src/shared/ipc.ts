@@ -1,4 +1,5 @@
 import type { P4bBridge } from '../main/ipc/p4b-contract';
+import type { WordBridge } from '../main/ipc/word-contract';
 import type { MenuState } from './menu';
 export type FileKind = 'pdf' | 'image';
 
@@ -155,6 +156,8 @@ export interface SmokeResult {
 export interface GarnetBridge {
   openDialog(): Promise<FileDescriptor[]>;
   p4b: P4bBridge;
+  /** Export to Word: where to save, the checked write, and showing the file in its folder. */
+  word: WordBridge;
   registerDroppedFile(file: File): Promise<FileDescriptor>;
   readFile(handle: string): Promise<ArrayBuffer>;
   /**

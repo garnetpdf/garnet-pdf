@@ -248,6 +248,8 @@ export const READS = new Set([
   'text.paragraphs',
   'text.preview',
   'text.room',
+  'word.build',
+  'word.page',
 ]);
 
 /**
@@ -396,10 +398,14 @@ export const RUNS_PAGE = new Set([
   'text.room',
   // the page the box was drawn on; other pages of its size that were given up on are left out (erase.ts)
   'erase.area',
+  // the Word export reads a page's text and draws its drawings and pictures
+  'word.page',
 ]);
 
 /** Calls that draw one page. A page that has not been drawn safely yet is the one thing known to get stuck. */
 export const DRAWS = new Set(['core.render', 'export.renderPage', 'pages.stampPreview', 'pages.thumbnail', 'text.preview']);
+// A page read for the Word export draws its drawings and pictures: it is guarded as a drawing of the page.
+DRAWS.add('word.page');
 /** Tools that draw one page after the other inside one call: each page gets the time of a drawing. */
 export const WALKS = new Set(['pages.detectMargins', 'pages.findBlank']);
 /**

@@ -9,6 +9,7 @@ import type {
 } from '../shared/ipc';
 import { createSignStoreBridge } from '../main/ipc/sign-store-bridge';
 import { createP4bBridge } from '../main/ipc/p4b-contract';
+import { createWordBridge } from '../main/ipc/word-contract';
 import { createSpellingBridge } from '../main/ipc/spelling-bridge';
 
 const invoke = <T>(method: string, payload?: unknown): Promise<T> =>
@@ -17,6 +18,7 @@ const invoke = <T>(method: string, payload?: unknown): Promise<T> =>
 const bridge: GarnetBridge = {
   openDialog: () => invoke('open-dialog'),
   p4b: createP4bBridge(invoke),
+  word: createWordBridge(invoke),
   registerDroppedFile: (file) => {
     const path = webUtils.getPathForFile(file);
     if (!path) return Promise.reject(new Error('This file cannot be opened from a drop.'));
