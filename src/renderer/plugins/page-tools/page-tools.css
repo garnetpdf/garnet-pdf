@@ -449,3 +449,70 @@
   color: var(--text-muted);
   font-size: 10px;
 }
+/* Saving several files into a folder: the names, a name that is already there, the result. */
+.dialog:has(> .pt-save) {
+  width: min(620px, 94vw);
+}
+.pt-save-lead {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  line-height: 1.5;
+}
+.pt-save-change {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pt-save-clash {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pt-save-list {
+  min-width: 0;
+  max-width: none;
+  max-height: 300px;
+}
+.pt-save-list li {
+  flex-direction: column;
+  gap: 2px;
+}
+.pt-save-list .pt-plan-name {
+  max-width: 100%;
+}
+.pt-save-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.pt-save-note .pt-tag {
+  margin-left: 0;
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+/* Why a file could not be saved: in the body, above the list, where a long line has room. */
+.pt-save-problem {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.pt-save + .pt-footer button {
+  flex: none;
+  white-space: nowrap;
+}
+/* A file that is already written, after a save that stopped part-way. */
+.pt-save-done .pt-tag {
+  background: var(--accent-soft);
+  color: var(--ok);
+}

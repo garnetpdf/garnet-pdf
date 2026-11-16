@@ -62,7 +62,7 @@ export function ObjectOverlay({
     const el = ref.current?.parentElement;
     if (!el) return;
     el.classList.toggle('objects-crop-active', !!crop);
-    if (crop) el.focus();
+    if (crop) el.focus({ preventScroll: true });
     return () => el.classList.remove('objects-crop-active');
   }, [crop]);
   useEffect(() => {
@@ -201,7 +201,7 @@ export function ObjectOverlay({
       if (handle && selected.length > 0 && selected.length === c.ctx.selection.get().length) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        el.focus();
+        el.focus({ preventScroll: true });
         el.setPointerCapture(e.pointerId);
         const box: Rect = [
           Math.min(...selected.map((s) => s.bounds[0])),

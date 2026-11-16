@@ -178,3 +178,103 @@
   outline-offset: -2px;
   background: var(--select-soft);
 }
+.organize-tile.dragged .organize-thumb {
+  opacity: 0.45;
+}
+.organize-menu-keys {
+  display: contents;
+}
+.organize-question {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* Page thumbnails in the left sidebar. */
+.page-strip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 100%;
+  padding: 2px 0 10px;
+  outline: none;
+}
+.page-strip-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: default;
+  user-select: none;
+  outline: none;
+}
+.page-strip-tile:hover {
+  background: var(--surface-muted);
+}
+.page-strip-tile.selected {
+  background: var(--select-soft);
+  border-color: var(--select);
+}
+.page-strip-tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.page-strip-tile.dragged .page-strip-paper {
+  opacity: 0.45;
+}
+/* As wide as the list allows (--paper, measured once for the list), but never taller than about one
+   and a half times that width. */
+.page-strip-paper {
+  /* holds the placeholder of a page the engine gave up on (position: absolute; inset: 0) */
+  position: relative;
+  width: min(var(--paper), calc(var(--paper) * 1.45 * var(--ratio)));
+  aspect-ratio: var(--ratio);
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 4px #10162129;
+}
+.page-strip-paper canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.page-strip-tile.selected .page-strip-paper {
+  border-color: var(--select);
+}
+.page-strip-caption {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.page-strip-tile.selected .page-strip-caption {
+  color: var(--select);
+  font-weight: 600;
+}
+/* The page in view, when other pages are selected: a quiet mark on its number. */
+.page-strip-tile.current:not(.selected) .page-strip-caption > span:first-child {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font-weight: 600;
+}
+.page-strip-drop {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  right: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--select);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--select) 22%, transparent);
+  pointer-events: none;
+  will-change: transform;
+}

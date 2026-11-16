@@ -106,16 +106,16 @@ function pendingPathAtForm(d: ObjectDetail): boolean {
     return pending;
 }
 /** Expand only simple resource-free Form XObjects into their selected page occurrence. */
-export function expandSimpleForm(doc: mupdf.PDFDocument, pageIndex: number, id: string): EditResult {
-    const edit = new EditSession(doc, pageIndex, [id], 'move'), d = edit.targets[0];
+export function expandSimpleForm(doc: mupdf.PDFDocument, pageIndex: number, id: string, options: EditOptions = {}): EditResult {
+    const edit = new EditSession(doc, pageIndex, [id], 'move', options.model), d = edit.targets[0];
     if (pendingPathAtForm(d)) throw new UnsupportedEditError('replace', id, 'A page path is active at this form invocation');
     const spec = simpleFormSpec(doc, d);
     if (typeof spec === 'string') throw new UnsupportedEditError('replace', id, spec);
     edit.replace(d, join(bytes(`\nq\n${nums(spec.matrix)} cm\n${nums([spec.bbox[0],spec.bbox[1],spec.bbox[2]-spec.bbox[0],spec.bbox[3]-spec.bbox[1]])} re W n\n`),spec.body,bytes('\nn\nQ\n')));
     return edit.finish();
 }
-export function convertInlineImage(doc: mupdf.PDFDocument, pageIndex: number, id: string): EditResult {
-    const edit = new EditSession(doc, pageIndex, [id], 'move'), d = edit.targets[0];
+export function convertInlineImage(doc: mupdf.PDFDocument, pageIndex: number, id: string, options: EditOptions = {}): EditResult {
+    const edit = new EditSession(doc, pageIndex, [id], 'move', options.model), d = edit.targets[0];
     const spec = inlineSpec(d);
     if (typeof spec === 'string') throw new UnsupportedEditError('replace', id, spec);
     const ref = doc.addRawStream(spec.data, { Type:'XObject', Subtype:'Image', Width:spec.width, Height:spec.height, ColorSpace:spec.space, BitsPerComponent:spec.bits });
@@ -202,6 +202,50 @@ function textMatrixAdjustment(s: GraphicsState): string { const v = s.font?.info
     return ''; if (!scale)
     throw new ContentEditError('Cannot compensate zero font scale'); return `[${number(-distance / scale * 1000)}] TJ\n`; }
 function quotePrefix(d: ObjectDetail): string { const op = d.source.parsed.operations[d.object.ops.last]; return op.operator === '"' ? `${serializeValue(op.operands[0])} Tw ${serializeValue(op.operands[1])} Tc T*\n` : op.operator === "'" ? 'T*\n' : ''; }
+/** Options every edit accepts. */
+export interface EditOptions {
+    /**
+     * The page as `interpretPage` last returned it, when the caller still holds it and nothing has changed since.
+     * Reading a page is the costly part of an edit; with this the edit reads the page once (when it finishes)
+     * instead of twice. The model is checked against the page's content bytes and read afresh when it does not
+     * match; an edit marks it up, so a model can be handed over only once.
+     */
+    model?: PageModel;
+}
+const spent = new WeakSet<PageModel>();
+function sameBytes(a: Uint8Array, at: number, b: Uint8Array): boolean {
+    if (at + b.length > a.length) return false;
+    for (let i = 0; i < b.length; i++) if (a[at + i] !== b[i]) return false;
+    return true;
+}
+/** True when `model` is this page as it is now: same content streams and form streams, byte for byte. */
+function isCurrent(doc: mupdf.PDFDocument, pageIndex: number, model: PageModel, fresh: boolean): boolean {
+    if (model.pageIndex !== pageIndex || (fresh && spent.has(model))) return false;
+    let meta: PageDetails;
+    try { meta = getPageDetails(model); } catch { return false; }
+    const refs = contentRefs(doc.findPage(pageIndex));
+    const root = meta.sources.find(s => !s.parent);
+    if (!root) return refs.length === 0;
+    if (!root.parts || root.parts.length !== refs.length) return false;
+    let offset = 0;
+    for (let i = 0; i < refs.length; i++) {
+        const data = streamBytes(refs[i]), part = root.parts[i];
+        if (part.start !== offset || part.end !== offset + data.length || !sameBytes(root.parsed.bytes, offset, data)) return false;
+        offset += data.length + 1;
+    }
+    if (offset !== root.parsed.bytes.length) return false;
+    for (const src of meta.sources) {
+        if (!src.parent) continue;
+        let data: Uint8Array;
+        try { data = streamBytes(src.ref); } catch { return false; }
+        if (data.length !== src.parsed.bytes.length || !sameBytes(src.parsed.bytes, 0, data)) return false;
+    }
+    return true;
+}
+/** The caller's model when it is still the page as it is, otherwise a fresh reading. */
+function startingModel(doc: mupdf.PDFDocument, pageIndex: number, known: PageModel | undefined, fresh: boolean): PageModel {
+    return known && isCurrent(doc, pageIndex, known, fresh) ? known : interpretPage(doc, pageIndex);
+}
 class EditSession {
     readonly model: PageModel;
     readonly targets: ObjectDetail[];
@@ -210,8 +254,10 @@ class EditSession {
     private refs = new Map<Source, mupdf.PDFObject>();
     private res = new Map<Source, mupdf.PDFObject>();
     private pageRes?: mupdf.PDFObject;
-    constructor(readonly doc: mupdf.PDFDocument, readonly pageIndex: number, ids: string[], operation?: EditOperation) {
-        this.model = interpretPage(doc, pageIndex);
+    constructor(readonly doc: mupdf.PDFDocument, readonly pageIndex: number, ids: string[], operation?: EditOperation, known?: PageModel) {
+        this.model = startingModel(doc, pageIndex, known, true);
+        // An edit writes its replacements into the model it works on: this model is used up.
+        spent.add(this.model);
         const map = getPageDetails(this.model).objects;
         if (new Set(ids).size !== ids.length)
             ids = [...new Set(ids)];
@@ -436,9 +482,9 @@ function wrapGraphics(d: ObjectDetail, prefix: string): Uint8Array {
     return join(bytes(`\nq\n${prefix}`), original(d), bytes('\nQ\n'));
 }
 /** Apply m in page default user space, after each selected object's CTM. */
-export function transformObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], m: Matrix, options: {allowShapedText?: boolean} = {}): EditResult {
+export function transformObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], m: Matrix, options: {allowShapedText?: boolean} & EditOptions = {}): EditResult {
     validMatrix(m);
-    const edit = new EditSession(doc, pageIndex, ids, options.allowShapedText ? undefined : 'move');
+    const edit = new EditSession(doc, pageIndex, ids, options.allowShapedText ? undefined : 'move', options.model);
     if(options.allowShapedText)validateTextTargets(edit,'move',options);
     const handled=new Set<ObjectDetail>();
     if(options.allowShapedText)for(const d of edit.targets){
@@ -466,12 +512,14 @@ function validateTextTargets(edit:EditSession,operation:'move'|'delete',options:
         if(options.allowShapedText&&d.object.kind==='text'&&d.object.actualTextSpan&&d.object.markedContent?.some(t=>t.startsWith('GarnetTextBox_'))&&!complete(d.object.actualTextSpan))throw new UnsupportedEditError(operation,d.object.id,'Edit the complete logical text span');
         if (d.object.editability[operation]) continue;
         // Removing a complete, ordinary Type3 text-show does not require interpreting
-        // CharProcs. Keep the default refusal and all clip/unknown-source guards.
+        // CharProcs. Keep the default refusal and the unknown-source guards. A clip around the
+        // text is no obstacle: taking a show away leaves the clip as it is. (Chrome draws every
+        // page inside a clip, and writes Type3 for variable fonts: such text could not be opened.)
         const safeOps = new Set(('q Q cm w J j M d ri i gs BT ET Tf Tm Td TD T* Tc Tw Tz TL Ts Tr Tj TJ \' " g G rg RG k K cs CS sc SC scn SCN m l c v y h re W W* S s f F f* B B* b b* n Do BI sh BMC BDC EMC MP DP BX EX').split(' '));
         const shaped = options.allowShapedText && d.object.kind === 'text' && d.object.actualTextSpan && d.object.markedContent?.some(t=>t.startsWith('GarnetTextBox_')) && d.before.font?.info.encoding === 'Identity-H' && d.before.font.info.embedded &&
             complete(d.object.actualTextSpan);
         const safe = d.object.kind === 'text' && (options.allowType3Text && d.before.font?.info.subtype === 'Type3' || shaped) &&
-            (d.object.renderMode === 0 || d.object.renderMode === 3) && (!d.object.clipped || shaped) &&
+            (d.object.renderMode === 0 || d.object.renderMode === 3) &&
             !d.before.maskBBox && d.object.editability.reason === 'Unsupported font, Type3 glyph procedure or unmapped code' &&
             !d.source.parsed.warnings.length && d.source.parsed.operations.every(o => safeOps.has(o.operator)) &&
             d.textBlock && !d.source.parsed.operations.slice(d.textBlock[0],d.textBlock[1]+1).some(o => o.operator === 'Tr' && Number(o.operands[0]) >= 4);
@@ -479,9 +527,9 @@ function validateTextTargets(edit:EditSession,operation:'move'|'delete',options:
     }
 }
 /** Remove painting; preserve text advancement and path clipping side effects. */
-export function deleteObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], options: { allowType3Text?: boolean; allowShapedText?: boolean } = {}): EditResult {
+export function deleteObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], options: { allowType3Text?: boolean; allowShapedText?: boolean } & EditOptions = {}): EditResult {
     const optIn = options.allowType3Text || options.allowShapedText;
-    const edit = new EditSession(doc, pageIndex, ids, optIn ? undefined : 'delete');
+    const edit = new EditSession(doc, pageIndex, ids, optIn ? undefined : 'delete', options.model);
     if (optIn)validateTextTargets(edit,'delete',options);
     const replacements = edit.targets.map(d => [d, deletion(d)] as const);
     for (const [d, b] of replacements)
@@ -524,20 +572,20 @@ export function getTextReflowState(model: PageModel, ids: string[]): {clip: stri
     }
     return {clip:clip??'',renderMode:(mode??0) as 0|3};
 }
-function recolor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB, stroke: boolean): EditResult {
+function recolor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB, stroke: boolean, options: EditOptions): EditResult {
     validRGB(rgb);
-    const edit = new EditSession(doc, pageIndex, ids, 'recolor'), prefix = `${nums(rgb)} ${stroke ? 'RG' : 'rg'}\n`;
+    const edit = new EditSession(doc, pageIndex, ids, 'recolor', options.model), prefix = `${nums(rgb)} ${stroke ? 'RG' : 'rg'}\n`;
     const replacements = edit.targets.map(d => [d, d.object.kind === 'text' ? textWrapper(d, original(d), prefix) : wrapGraphics(d, prefix)] as const);
     for (const [d, b] of replacements)
         edit.replace(d, b);
     return edit.finish();
 }
-export function setFillColor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB): EditResult { return recolor(doc, pageIndex, ids, rgb, false); }
-export function setStrokeColor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB): EditResult { return recolor(doc, pageIndex, ids, rgb, true); }
+export function setFillColor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB, options: EditOptions = {}): EditResult { return recolor(doc, pageIndex, ids, rgb, false, options); }
+export function setStrokeColor(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], rgb: RGB, options: EditOptions = {}): EditResult { return recolor(doc, pageIndex, ids, rgb, true, options); }
 /** Scope a new line width to painted paths without changing sibling drawing state. */
-export function setStrokeWidth(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], width: number): EditResult {
+export function setStrokeWidth(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], width: number, options: EditOptions = {}): EditResult {
     if (!Number.isFinite(width) || width < 0) throw new ContentEditError('Stroke width must be a nonnegative finite number');
-    const edit = new EditSession(doc, pageIndex, ids, 'recolor');
+    const edit = new EditSession(doc, pageIndex, ids, 'recolor', options.model);
     for (const d of edit.targets) {
         if (d.object.kind !== 'path' || !d.object.paint.stroke)
             throw new UnsupportedEditError('recolor', d.object.id, 'Stroke width applies only to a stroked vector path');
@@ -546,10 +594,10 @@ export function setStrokeWidth(doc: mupdf.PDFDocument, pageIndex: number, ids: s
     return edit.finish();
 }
 /** Create an ExtGState resource scoped to the targeted page or form. */
-export function setOpacity(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], alpha: number): EditResult {
+export function setOpacity(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], alpha: number, options: EditOptions = {}): EditResult {
     if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1)
         throw new Error('Opacity must be between 0 and 1');
-    const edit = new EditSession(doc, pageIndex, ids, 'opacity');
+    const edit = new EditSession(doc, pageIndex, ids, 'opacity', options.model);
     for (const d of edit.targets) {
         const r = edit.resource(d.source), ref = doc.addObject({ Type: 'ExtGState', ca: alpha, CA: alpha }), name = addResource(doc, r, 'ExtGState', 'GarnetAlpha', ref), prefix = `${pdfName(name)} gs\n`;
         edit.replace(d, d.object.kind === 'text' ? textWrapper(d, original(d), prefix) : wrapGraphics(d, prefix));
@@ -557,9 +605,9 @@ export function setOpacity(doc: mupdf.PDFDocument, pageIndex: number, ids: strin
     return edit.finish();
 }
 /** Crop in page default user space. The underlying image bytes are retained. */
-export function cropImage(doc: mupdf.PDFDocument, pageIndex: number, id: string, clip: Rect): EditResult {
+export function cropImage(doc: mupdf.PDFDocument, pageIndex: number, id: string, clip: Rect, options: EditOptions = {}): EditResult {
     validRect(clip);
-    const edit = new EditSession(doc, pageIndex, [id], 'crop'), d = edit.targets[0];
+    const edit = new EditSession(doc, pageIndex, [id], 'crop', options.model), d = edit.targets[0];
     if (d.object.kind !== 'image' && d.object.kind !== 'inline-image')
         throw new ContentEditError('Expected an image');
     const inv = invert(d.before.ctm), ps = [[clip[0], clip[1]], [clip[2], clip[1]], [clip[2], clip[3]], [clip[0], clip[3]]].map(p => point(p as [
@@ -571,10 +619,10 @@ export function cropImage(doc: mupdf.PDFDocument, pageIndex: number, id: string,
     return edit.finish();
 }
 /** Replace only this drawing by default, or all painted uses of its image object. */
-export function replaceImage(doc: mupdf.PDFDocument, pageIndex: number, id: string, image: Uint8Array, fit: 'stretch' | 'contain' | 'cover', allInstances = false): EditResult {
+export function replaceImage(doc: mupdf.PDFDocument, pageIndex: number, id: string, image: Uint8Array, fit: 'stretch' | 'contain' | 'cover', allInstances = false, options: EditOptions = {}): EditResult {
     if (!['stretch', 'contain', 'cover'].includes(fit))
         throw new Error('Unknown image fit');
-    const initial = new EditSession(doc, pageIndex, [id], 'replace'), target = initial.targets[0];
+    const initial = new EditSession(doc, pageIndex, [id], 'replace', options.model), target = initial.targets[0];
     if (target.object.kind !== 'image')
         throw new ContentEditError('Expected an image XObject');
     const imageObjNum = target.object.objNum;
@@ -651,13 +699,14 @@ function append(doc: mupdf.PDFDocument, pageIndex: number, body: string): void {
     arr.push(doc.addStream(`${inText ? 'ET\n' : ''}${'Q\n'.repeat(guards + depth)}${body}`, {}));
     p.put('Contents', arr);
 }
-export function insertImage(doc: mupdf.PDFDocument, pageIndex: number, image: Uint8Array, rect: Rect): {
+export function insertImage(doc: mupdf.PDFDocument, pageIndex: number, image: Uint8Array, rect: Rect, options: EditOptions = {}): {
     model: PageModel;
     id: string;
     newIds: Record<string, string[]>;
 } {
     validRect(rect);
-    const before = interpretPage(doc, pageIndex);
+    // Only read here (old ids are mapped to new ones), so a model that an edit has used before is fine too.
+    const before = startingModel(doc, pageIndex, options.model, false);
     const img = new mupdf.Image(image);
     try {
         const ref = addImageSafe(doc, img, resourceFingerprint(image)), name = addResource(doc, pageResources(doc, pageIndex), 'XObject', 'GarnetImage', ref);
@@ -837,9 +886,15 @@ export function replaceTextRun(doc: mupdf.PDFDocument, pageIndex: number, id: st
     if (!changed || changed.kind !== 'text') throw new GlyphPositionError();
     for (let i = 0; i < prefix; i++) if (!samePosition(o.glyphs[i].origin, changed.glyphs[i]?.origin ?? [Infinity,Infinity])) throw new GlyphPositionError();
     for (let i = 1; i <= suffix; i++) if (!samePosition(o.glyphs.at(-i)!.origin, changed.glyphs.at(-i)?.origin ?? [Infinity,Infinity])) throw new GlyphPositionError();
+    // Every other run of the page is looked up by its id. Searching the whole page for each of them took
+    // tens of seconds on a page with sixteen thousand runs; the first object in page order still wins.
+    const place = new Map<string, number>();
+    objects.forEach((n, i) => { if (!place.has(n.id)) place.set(n.id, i); });
     for (const untouched of flattenObjects(edit.model.objects)) {
         if (untouched.kind !== 'text' || untouched.id === id) continue;
-        const current = objects.find(n => result.newIds[untouched.id]?.includes(n.id));
+        let at = Infinity;
+        for (const next of result.newIds[untouched.id] ?? []) at = Math.min(at, place.get(next) ?? Infinity);
+        const current = Number.isFinite(at) ? objects[at] : undefined;
         if (!current || current.kind !== 'text' || current.glyphs.length !== untouched.glyphs.length || current.glyphs.some((g,i) => !samePosition(g.origin, untouched.glyphs[i].origin))) throw new GlyphPositionError();
     }
     return { ok: true, ...result };
@@ -851,10 +906,10 @@ function standalone(d: ObjectDetail, at: GraphicsState): Uint8Array {
     return d.object.kind === 'text' ? join(bytes(`${prefix}BT\n${textState(d.before)}`), drawing, bytes('\nET Q\n')) : join(bytes(prefix), drawing, bytes('\nQ\n'));
 }
 /** Reorder within an identical clipping/resource context. Ambiguous cross-form/clip moves fail before mutation. */
-export function reorderObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], direction: 'front' | 'forward' | 'backward' | 'back'): EditResult {
+export function reorderObjects(doc: mupdf.PDFDocument, pageIndex: number, ids: string[], direction: 'front' | 'forward' | 'backward' | 'back', options: EditOptions = {}): EditResult {
     if (!['front', 'forward', 'backward', 'back'].includes(direction))
         throw new Error('Unknown stacking direction');
-    const edit = new EditSession(doc, pageIndex, ids, 'reorder');
+    const edit = new EditSession(doc, pageIndex, ids, 'reorder', options.model);
     if (!edit.targets.length)
         return edit.finish();
     const selected = new Set(edit.targets.map(d => d.object.id)), first = edit.targets[0];

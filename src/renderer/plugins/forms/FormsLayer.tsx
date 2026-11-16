@@ -130,7 +130,8 @@ function TextField({ w, page, scale }: { w: FormWidget; page: EditPage; scale: n
     readOnly: w.readOnly,
     maxLength: w.maxLen > 0 ? w.maxLen : undefined,
     dir: 'auto' as const,
-    spellCheck: false,
+    // spelling is checked where sentences are written: fields with several lines
+    spellCheck: w.multiline,
     onFocus: () => {
       focused.current = true;
     },

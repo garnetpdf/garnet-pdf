@@ -9,6 +9,7 @@ import type {
 } from '../shared/ipc';
 import { createSignStoreBridge } from '../main/ipc/sign-store-bridge';
 import { createP4bBridge } from '../main/ipc/p4b-contract';
+import { createSpellingBridge } from '../main/ipc/spelling-bridge';
 
 const invoke = <T>(method: string, payload?: unknown): Promise<T> =>
   ipcRenderer.invoke(`garnet:${method}`, payload) as Promise<T>;
@@ -22,8 +23,12 @@ const bridge: GarnetBridge = {
     return invoke('register-drop', path);
   },
   readFile: (handle) => invoke('read-file', handle),
+  rereadFile: (handle, docId) => invoke('reread-file', { handle, docId }),
+  setOpenFiles: (handles) => invoke('open-files', handles),
   saveFile: (request: SaveRequest) => invoke('save-file', request),
+  chooseSaveFolder: (request) => invoke('save-folder', request),
   saveFiles: (request) => invoke('save-files', request),
+  reportOpenDocuments: (handles) => invoke('open-documents', { handles }),
   recent: {
     list: () => invoke('recent-list'),
     setThumbnail: (handle, png) => invoke('recent-thumbnail', { handle, png }),
@@ -54,10 +59,12 @@ const bridge: GarnetBridge = {
   },
   reveal: (handle) => invoke('reveal', handle),
   openExternal: (url) => invoke('open-external', url),
+  checkForUpdates: () => invoke('check-for-updates'),
   window: {
     minimize: () => invoke('window-minimize'),
     maximize: () => invoke('window-maximize'),
     close: () => invoke('window-close'),
+    answerClose: () => invoke('window-close-answer'),
     fullscreen: (value) => invoke('window-fullscreen', value),
     isMaximized: () => invoke('window-is-maximized'),
     onFullScreen: (listener) => {
@@ -92,6 +99,11 @@ const bridge: GarnetBridge = {
     return () => ipcRenderer.removeListener('garnet:open-files', callback);
   },
   signStore: createSignStoreBridge(invoke),
+  spelling: createSpellingBridge(invoke, (channel, listener) => {
+    const callback = (_event: Electron.IpcRendererEvent, value: unknown) => listener(value);
+    ipcRenderer.on(`garnet:${channel}`, callback);
+    return () => ipcRenderer.removeListener(`garnet:${channel}`, callback);
+  }),
   smoke: {
     request: () => invoke('smoke-request'),
     save: (bytes, expectedPageCount) => invoke('smoke-save', { bytes, expectedPageCount }),

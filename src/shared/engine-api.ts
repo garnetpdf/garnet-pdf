@@ -25,6 +25,8 @@ export interface OpResult {
   revision: number;
   pages: PageInfo[];
   historyDropped?: boolean;
+  /** Entries in the file's table of objects: two documents that went the same way have the same number. */
+  objects?: number;
   encrypted?: boolean;
   encryptionMethod?: 'aes-256' | 'aes-128' | 'rc4-128' | 'rc4-40' | null;
   permissionsBits?: number | null;

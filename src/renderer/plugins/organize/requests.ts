@@ -26,6 +26,8 @@ export interface ToolRequest {
   /** Screen position for the More menu. */
   x?: number;
   y?: number;
+  /** Pages the dialog starts with: the selected pages when it is opened from a page's own menu. */
+  scope?: 'selected';
   seq: number;
 }
 

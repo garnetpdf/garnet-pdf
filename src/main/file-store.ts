@@ -1,12 +1,16 @@
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
-import { readFile, stat, mkdir, readdir, unlink } from 'node:fs/promises';
+import { readFile, realpath, stat, mkdir, readdir, unlink } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
-import type {
-  FileDescriptor,
-  RecentFile,
-  RecentViewState,
-  RecoveryEntry,
-  GarnetSettings,
+import {
+  clampRecoveryInterval,
+  RECOVERY_INTERVAL_DEFAULT,
+  RECOVERY_INTERVAL_MAX,
+  RECOVERY_INTERVAL_MIN,
+  type FileDescriptor,
+  type RecentFile,
+  type RecentViewState,
+  type RecoveryEntry,
+  type GarnetSettings,
 } from '../shared/ipc';
 import { saveAtomically } from './atomic-save';
 import { safeStorage } from 'electron';
@@ -45,7 +49,7 @@ const defaults: GarnetSettings = {
   defaultZoom: 'fit-width',
   authorName: '',
   enableJavaScript: false,
-  recoveryIntervalSeconds: 60,
+  recoveryIntervalSeconds: RECOVERY_INTERVAL_DEFAULT,
 };
 
 const kindOf = (path: string): 'pdf' | 'image' | null => {
@@ -59,7 +63,19 @@ export class FileStore {
   private paths = new Map<string, { path: string; ownerId: number }>();
   private reverse = new Map<string, string>();
   private fingerprints = new Map<string, Exclude<FileFingerprint, null>>();
+  /**
+   * What each file holds, as far as this window knows: the bytes a document was opened from (`revision` null),
+   * or what a save of that document wrote (its revision). The engine asks for the file again when a document
+   * needs a fresh worker; it gets it only while the file still holds exactly that.
+   */
+  private contents = new Map<
+    string,
+    { size: number; sha256: string; revision: number | null; docId?: string }
+  >();
   private recoveryQueues = new Map<string, Promise<unknown>>();
+  private recentQueue: Promise<unknown> = Promise.resolve();
+  /** Files open in the window's tabs, as the window last said: a save never replaces one of them. */
+  private openInTabs = new Set<string>();
   private ownerId = 0;
   constructor(private readonly userData: string) {}
 
@@ -69,6 +85,8 @@ export class FileStore {
     this.paths.clear();
     this.reverse.clear();
     this.fingerprints.clear();
+    this.contents.clear();
+    this.openInTabs.clear();
   }
 
   private async readJSON<T>(name: string, fallback: T): Promise<T> {
@@ -117,8 +135,74 @@ export class FileStore {
     const path = this.path(handle);
     const data = await readFile(path);
     const info = await stat(path);
-    this.fingerprints.set(path, { size: info.size, mtimeMs: info.mtimeMs, sha256: sha256(data) });
+    const hash = sha256(data);
+    this.fingerprints.set(path, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash });
+    // Read to be opened: these are the bytes a document starts from. Reading the same bytes again (a file
+    // put into itself, a refresh after a save) leaves what is known about them as it is.
+    if (this.contents.get(path)?.sha256 !== hash)
+      this.contents.set(path, { size: data.length, sha256: hash, revision: null });
     return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+  }
+  /** After a save: the file now holds this revision of this document. */
+  noteSaved(handle: string, docId: string | undefined, revision: number | undefined): void {
+    const path = this.path(handle);
+    const print = this.fingerprints.get(path);
+    if (!print || docId === undefined || revision === undefined) this.contents.delete(path);
+    else this.contents.set(path, { size: print.size, sha256: print.sha256, revision, docId });
+  }
+  /**
+   * The file again, for the engine to give a document a fresh worker. `revision` null: these are the bytes
+   * the document was opened from; a number: what a save of this document wrote. Refused when the file holds
+   * anything else (changed by another program, or written for another document): the engine then makes do
+   * with what it holds itself. The fingerprint that guards against overwriting outside changes is not touched.
+   */
+  async reread(handle: string, docId: string): Promise<{ bytes: ArrayBuffer; revision: number | null }> {
+    const path = this.path(handle);
+    const known = this.contents.get(path);
+    if (!known || (known.revision !== null && known.docId !== docId)) throw new Error('FILE_CHANGED');
+    const data = await readFile(path);
+    if (data.length !== known.size || sha256(data) !== known.sha256) throw new Error('FILE_CHANGED');
+    return {
+      bytes: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
+      revision: known.revision,
+    };
+  }
+  /**
+   * Whether `target` is the file behind one of `handles` (the files open in the other tabs). Saving there would
+   * replace a document that is open, so Save As refuses it. The same file is recognised through a link, and
+   * whatever the case of its letters where file names ignore case (Windows, macOS).
+   */
+  async isOneOf(target: string, handles: readonly string[]): Promise<boolean> {
+    const key = async (path: string) => {
+      let full = resolve(path);
+      try {
+        full = await realpath(full);
+      } catch {
+        // A file that is not there yet is compared as it is named.
+      }
+      return process.platform === 'win32' || process.platform === 'darwin' ? full.toLowerCase() : full;
+    };
+    const wanted = await key(target);
+    for (const handle of handles) {
+      const entry = this.paths.get(handle);
+      if (!entry || entry.ownerId !== this.ownerId) continue;
+      if ((await key(entry.path)) === wanted) return true;
+    }
+    return false;
+  }
+  setOpenFiles(handles: readonly string[]): void {
+    this.openInTabs = new Set(handles);
+  }
+  /**
+   * Whether writing `target` would replace a file that is open in a tab, other than the tab whose own file
+   * `own` is (saving a document over its own file is an ordinary save). That tab would go on showing a document
+   * the file no longer holds, and its next save would undo this one.
+   */
+  isOpenInTab(target: string, own?: string): Promise<boolean> {
+    return this.isOneOf(
+      target,
+      [...this.openInTabs].filter((handle) => handle !== own),
+    );
   }
   async changedSinceOpen(handle: string): Promise<boolean> {
     const path = this.path(handle);
@@ -142,7 +226,19 @@ export class FileStore {
   async refreshFingerprint(handle: string): Promise<void> {
     await this.bytes(handle);
   }
+  /**
+   * One change to the list of recent files at a time. Every change reads the list, alters it and
+   * writes it back; two at once each wrote their own copy and the files of one were lost (several
+   * files opened together, or a thumbnail stored while another file was being noted).
+   */
+  private queueRecent<T>(job: () => Promise<T>): Promise<T> {
+    const current = this.recentQueue.catch(() => undefined).then(job);
+    this.recentQueue = current.catch(() => undefined);
+    return current;
+  }
   async recent(): Promise<RecentFile[]> {
+    // The list as it is once every change that is under way has been written.
+    await this.recentQueue;
     const stored = await this.readJSON<DiskRecent[]>('recent.json', []);
     const rows: RecentFile[] = [];
     for (const item of stored) {
@@ -170,20 +266,22 @@ export class FileStore {
   }
   async touchRecent(handle: string): Promise<void> {
     const path = this.path(handle);
-    const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
-    const previous = rows.find((row) => row.path === path);
-    await this.writeJSON(
-      'recent.json',
-      [
-        {
-          path,
-          lastOpened: Date.now(),
-          thumbnail: previous?.thumbnail,
-          viewState: previous?.viewState,
-        },
-        ...rows.filter((row) => row.path !== path),
-      ].slice(0, 24),
-    );
+    await this.queueRecent(async () => {
+      const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
+      const previous = rows.find((row) => row.path === path);
+      await this.writeJSON(
+        'recent.json',
+        [
+          {
+            path,
+            lastOpened: Date.now(),
+            thumbnail: previous?.thumbnail,
+            viewState: previous?.viewState,
+          },
+          ...rows.filter((row) => row.path !== path),
+        ].slice(0, 24),
+      );
+    });
   }
   async setThumbnail(handle: string, png: ArrayBuffer): Promise<void> {
     if (png.byteLength > 2_000_000) throw new Error('Thumbnail is too large.');
@@ -198,45 +296,54 @@ export class FileStore {
       )
         throw new Error('Invalid PNG thumbnail.');
     });
-    const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
-    const row = rows.find((item) => item.path === path);
-    if (row) {
-      row.thumbnail = name;
-      await this.writeJSON('recent.json', rows);
-    }
+    await this.queueRecent(async () => {
+      const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
+      const row = rows.find((item) => item.path === path);
+      if (row) {
+        row.thumbnail = name;
+        await this.writeJSON('recent.json', rows);
+      }
+    });
   }
   async setView(handle: string, viewState: RecentViewState): Promise<void> {
     const path = this.path(handle);
-    const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
-    const row = rows.find((item) => item.path === path);
-    if (row) row.viewState = viewState;
-    else rows.unshift({ path, lastOpened: Date.now(), viewState });
-    await this.writeJSON('recent.json', rows.slice(0, 24));
+    await this.queueRecent(async () => {
+      const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
+      const row = rows.find((item) => item.path === path);
+      if (row) row.viewState = viewState;
+      else rows.unshift({ path, lastOpened: Date.now(), viewState });
+      await this.writeJSON('recent.json', rows.slice(0, 24));
+    });
   }
   async removeRecent(handle: string): Promise<void> {
     const path = this.path(handle);
-    const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
-    const removed = rows.find((item) => item.path === path);
-    await this.writeJSON(
-      'recent.json',
-      rows.filter((item) => item.path !== path),
-    );
+    const removed = await this.queueRecent(async () => {
+      const rows = await this.readJSON<DiskRecent[]>('recent.json', []);
+      await this.writeJSON(
+        'recent.json',
+        rows.filter((item) => item.path !== path),
+      );
+      return rows.find((item) => item.path === path);
+    });
     if (removed?.thumbnail)
       await unlink(join(this.userData, 'thumbnails', removed.thumbnail)).catch(() => undefined);
   }
   async settings(): Promise<GarnetSettings> {
     const saved = await this.readJSON<Partial<GarnetSettings>>('settings.json', {});
-    return { ...defaults, ...saved };
+    const settings = { ...defaults, ...saved };
+    // A value stored by an older version, or edited by hand, is brought into the range offered today.
+    settings.recoveryIntervalSeconds = clampRecoveryInterval(settings.recoveryIntervalSeconds);
+    return settings;
   }
   async setSettings(patch: Partial<GarnetSettings>): Promise<GarnetSettings> {
     const next = { ...(await this.settings()), ...patch };
     if (!['light', 'dark', 'system'].includes(next.theme)) throw new Error('Invalid theme.');
     if (
       !Number.isFinite(next.recoveryIntervalSeconds) ||
-      next.recoveryIntervalSeconds < 15 ||
-      next.recoveryIntervalSeconds > 3600
+      next.recoveryIntervalSeconds < RECOVERY_INTERVAL_MIN ||
+      next.recoveryIntervalSeconds > RECOVERY_INTERVAL_MAX
     )
-      throw new Error('Recovery interval must be between 15 and 3600 seconds.');
+      throw new Error('Choose a recovery interval between 15 seconds and 60 minutes.');
     next.enableJavaScript = Boolean(next.enableJavaScript);
     await this.writeJSON('settings.json', next);
     return next;

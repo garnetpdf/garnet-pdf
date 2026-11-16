@@ -1,7 +1,7 @@
 import { dialog, type BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, extname, join, posix } from 'node:path';
 import { z } from 'zod';
 import { saveAtomically } from '../atomic-save';
 import { verifyPdf } from '../verify-pdf';
@@ -21,7 +21,10 @@ const folders = new Map<string, string>();
 
 /** A single safe file name: no folders, no characters Windows rejects, no reserved device names. */
 export function safeFileName(name: string): string {
-  let clean = basename(name.replaceAll('\\', '/'))
+  // Cut at the last slash the same way on every system: the rule of Windows would also take a letter
+  // and a colon off the front as a drive, so "A: plan.pdf" lost its "A" there and nowhere else.
+  let clean = posix
+    .basename(name.replaceAll('\\', '/'))
     .replace(/[<>:"/\\|?*\p{Cc}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -81,7 +84,12 @@ const bytes = z.instanceof(ArrayBuffer);
 const pages = z.number().int().positive().max(100000).optional();
 
 /** Registers these file channels with the zod-validated, sender-checked handler. */
-export function registerP4bIpc(handle: Handle, window: () => BrowserWindow | null): void {
+export function registerP4bIpc(
+  handle: Handle,
+  window: () => BrowserWindow | null,
+  /** Whether a path is the file of a document open in a tab: an export never replaces one. */
+  openInTab: (path: string) => Promise<boolean> = async () => false,
+): void {
   handle('p4b-pick-folder', z.undefined(), async () => {
     const result = await dialog.showOpenDialog(window()!, {
       title: 'Choose a folder for the exported files',
@@ -121,18 +129,32 @@ export function registerP4bIpc(handle: Handle, window: () => BrowserWindow | nul
       .object({ suggestedName: z.string().max(250), bytes, kind, expectedPageCount: pages })
       .strict(),
     async (request) => {
-      const result = await dialog.showSaveDialog(window()!, {
-        title: 'Save As',
-        defaultPath: safeFileName(request.suggestedName || 'Export'),
-        filters: FILTERS[request.kind],
-      });
-      if (result.canceled || !result.filePath) return null;
+      let target: string;
+      for (;;) {
+        const result = await dialog.showSaveDialog(window()!, {
+          title: 'Save As',
+          defaultPath: safeFileName(request.suggestedName || 'Export'),
+          filters: FILTERS[request.kind],
+        });
+        if (result.canceled || !result.filePath) return null;
+        target = result.filePath;
+        if (!(await openInTab(target))) break;
+        const choice = await dialog.showMessageBox(window()!, {
+          type: 'warning',
+          buttons: ['Choose another name', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+          message: `${basename(target)} is open in Garnet PDF.`,
+          detail: 'Saving here would replace that document. Choose another name, or close it first.',
+        });
+        if (choice.response !== 0) return null;
+      }
       await saveAtomically(
-        result.filePath,
+        target,
         new Uint8Array(request.bytes),
         verifier(request.kind, request.expectedPageCount),
       );
-      return { name: basename(result.filePath) };
+      return { name: basename(target) };
     },
   );
   handle(

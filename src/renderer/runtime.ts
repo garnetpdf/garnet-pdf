@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import type { ReactNode } from 'react';
 import { createEngineClient } from '../engine/client';
+import { listChanges, reopenedText, type GuardEvent } from '../engine/guard';
 import type { EngineClient, EngineOps, OpResult } from '../shared/engine-api';
 import { activeTab, useApp } from './store';
 import { discoverPlugins, PluginHost } from './plugin-host/host';
+import { notShownActions, pageCountText, stillNotApplied, useNotShown } from './viewer/not-shown-store';
 const raw = createEngineClient();
 export { actions } from './actions';
 export interface UIRequest {
@@ -122,6 +124,104 @@ export const host = new PluginHost({
 export function initializePlugins() {
   for (const plugin of discoverPlugins()) host.activate(plugin);
 }
+
+/**
+ * What the stuck-call guard reports.
+ *
+ * Most of the time a document that got a fresh worker is exactly the document it was (`identical`): same ids,
+ * same revision, same Undo history, and whatever was asked meanwhile has been asked of the fresh worker.
+ * Nothing on screen changes and nothing is said.
+ *
+ * A document that could only be reopened from other bytes keeps its id and its page ids, but everything else
+ * read from it before (comments, form fields, selections) belongs to the old copy: the page list and revision
+ * are replaced, the selection is dropped and plugins are told the document changed. The user is told exactly
+ * what could not be done again, never that everything is kept when it is not.
+ */
+function onGuardEvent(event: GuardEvent) {
+  const app = useApp.getState();
+  const tab = app.tabs.find((t) => t.info.docId === event.docId);
+  if (event.type === 'blocked') {
+    if (tab) useNotShown.getState().setBlocked(event.docId, event.pages);
+    return;
+  }
+  if (!tab) return;
+  if (event.type === 'restarted' && event.identical) return;
+  if (event.type === 'restarted' || event.type === 'refreshed') {
+    app.updateInfo(event.docId, {
+      pages: event.pages,
+      pageCount: event.pageCount,
+      dirty: event.dirty,
+      revision: event.revision,
+      ...(event.type === 'refreshed' ? { repaired: true } : {}),
+    });
+    if (tab.page >= event.pageCount)
+      app.updateTab(event.docId, { page: Math.max(0, event.pageCount - 1) });
+    if (app.activeId === event.docId) host.ctx.selection.set([]);
+    host.emitDocument('changed', {
+      docId: event.docId,
+      name: tab.file.name,
+      pageId: event.pages[Math.min(tab.page, event.pageCount - 1)]?.id,
+      pageCount: event.pageCount,
+    });
+    host.emit();
+    // Said only when something is different for the user: a page's own stand-in needs no second message.
+    // Said last: calls that could not be made again are answered right after this event, and whatever
+    // they make appear must not cover the one line that says which they were.
+    // A moment is left for controls that hold what was typed to send it again (a form field does): what
+    // they have made again by then is not named as missing.
+    if (event.type === 'restarted') {
+      const { undoLost, notApplied } = event;
+      setTimeout(
+        () => {
+          const words = reopenedText({ undoLost, notApplied: stillNotApplied(notApplied) });
+          if (words) toast(words);
+        },
+        notApplied.length ? 1200 : 50,
+      );
+    }
+    return;
+  }
+  if (event.type === 'skipped') {
+    // Find shows its own count next to the results.
+    if (event.method !== 'core.search')
+      toast(
+        `${pageCountText(event.pages.length)} ${event.pages.length === 1 ? 'was' : 'were'} left out: too complex to show.`,
+      );
+    return;
+  }
+  // The document could not be brought back. What the guard still holds is kept as a recovery copy.
+  const keep =
+    event.bytes && event.dirty
+      ? window.garnet.recovery.write(
+          // Its own name: closing the tab clears the recovery copies kept under the document's id.
+          `${event.docId}-kept`,
+          tab.file.name,
+          tab.file.handle || undefined,
+          event.bytes,
+          event.revision,
+          tab.info.encrypted,
+        )
+      : Promise.reject(new Error('nothing to keep'));
+  // Never "your changes are kept" over a change that is not in what is kept: each of those is named.
+  const missing = event.notApplied.length
+    ? ` Not in it: ${listChanges(event.notApplied)}.`
+    : '';
+  void keep.then(
+    () =>
+      toast(
+        `${tab.file.name} could not be reopened. What Garnet PDF still holds of it is kept: close the file, and it is offered the next time Garnet PDF starts.${missing}`,
+      ),
+    () =>
+      toast(
+        `${tab.file.name} could not be reopened. Close it and open it again.${
+          event.notApplied.length ? ` Not saved: ${listChanges(event.notApplied)}.` : ''
+        }`,
+      ),
+  );
+}
+raw.subscribe(onGuardEvent);
+notShownActions.retry = (docId, pageId) => raw.retryPage(docId, pageId);
+host.ctx.documents.subscribe('closed', (doc) => useNotShown.getState().forget(doc.docId));
 export async function closeChoice(name: string) {
   return request('close', `Save changes to ${name}?`);
 }

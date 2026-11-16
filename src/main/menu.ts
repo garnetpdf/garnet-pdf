@@ -9,8 +9,13 @@ export interface MenuOptions {
   state: MenuState;
   /** Runs a command in the window, opening a window first when none is open. */
   send(command: string): void;
-  /** Opens the website in the browser. Nothing else in the menu opens a link. */
+  /** Opens the website in the browser. */
   openWebsite(): void;
+  /**
+   * "Check for updates": asks first, then opens the download page (or the Microsoft Store) in the
+   * browser. That and the website item are the only two things in the menu that open a link.
+   */
+  checkForUpdates(): void;
 }
 
 type Item = MenuItemConstructorOptions;
@@ -20,17 +25,23 @@ const separator: Item = { type: 'separator' };
  * The application menu.
  *
  * On a Mac this is the menu bar at the top of the screen. On Windows and Linux the window has no menu
- * bar and none appears: an installed app only gets a short hidden menu that keeps the keys people
- * already use (Ctrl+W, Ctrl+M, F11) and leaves out the developer keys Electron adds by itself
- * (reload, developer tools, resizing the whole interface). When the app is run from source on Windows
- * or Linux this returns null and Electron's own menu stays, so developers keep those keys.
+ * bar and none appears: the app only gets a short hidden menu that keeps the keys people already use
+ * (Ctrl+W, Ctrl+M, F11). Electron's own menu is never left in place. It carries keys that reload the
+ * window or open the developer tools, and keys that resize the whole interface, which Chromium then
+ * remembers for good; no build has a key for that. Developer keys exist only when run from source.
  */
-export function menuTemplate(options: MenuOptions): Item[] | null {
-  if (options.platform === 'darwin') return macMenu(options);
-  return options.packaged ? hiddenMenu(options) : null;
+export function menuTemplate(options: MenuOptions): Item[] {
+  return options.platform === 'darwin' ? macMenu(options) : hiddenMenu(options);
 }
 
-function macMenu({ appName, packaged, state, send, openWebsite }: MenuOptions): Item[] {
+function macMenu({
+  appName,
+  packaged,
+  state,
+  send,
+  openWebsite,
+  checkForUpdates,
+}: MenuOptions): Item[] {
   const item = (label: string, command: string, accelerator?: string, enabled = true): Item => ({
     label,
     accelerator,
@@ -43,6 +54,7 @@ function macMenu({ appName, packaged, state, send, openWebsite }: MenuOptions): 
       label: appName,
       submenu: [
         item(`About ${appName}`, menuCommand.about),
+        { label: 'Check for Updates…', click: () => checkForUpdates() },
         separator,
         item('Settings…', 'view.settings', 'Command+,'),
         separator,
@@ -130,8 +142,8 @@ function macMenu({ appName, packaged, state, send, openWebsite }: MenuOptions): 
   return template;
 }
 
-function hiddenMenu({ platform, send }: MenuOptions): Item[] {
-  return [
+function hiddenMenu({ platform, packaged, send }: MenuOptions): Item[] {
+  const template: Item[] = [
     {
       label: 'File',
       submenu: [{ role: 'close' }, ...(platform === 'linux' ? [{ role: 'quit' } as Item] : [])],
@@ -161,6 +173,13 @@ function hiddenMenu({ platform, send }: MenuOptions): Item[] {
     },
     { label: 'Window', submenu: [{ role: 'minimize' }] },
   ];
+  // Run from source: the developer keys of Electron's own menu, without the ones that resize.
+  if (!packaged)
+    template.push({
+      label: 'Develop',
+      submenu: [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }],
+    });
+  return template;
 }
 
 /** Every item of a template with its place in the menu, for checks and tests. */
@@ -172,8 +191,7 @@ export function flattenMenu(template: Item[], path = ''): Array<Item & { path: s
   });
 }
 
-/** Builds the menu and makes it the application menu. Does nothing where Electron's own menu stays. */
+/** Builds the menu and makes it the application menu, in place of Electron's own. */
 export function applyMenu(options: MenuOptions): void {
-  const template = menuTemplate(options);
-  if (template) Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(options)));
 }

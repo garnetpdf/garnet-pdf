@@ -145,8 +145,15 @@ export function resolveFont(doc: PDFDocument, ref: PDFObject, resName: string, r
   const enc = s(encObj) || (encObj.isDictionary() ? s(get(encObj, 'BaseEncoding')) : '') || embeddedEncoding.match(/\/CMapName\s*\/([^\s/]+)/)?.[1] || 'StandardEncoding';
   const stdName = Object.values(FontNames).includes(baseName as FontNames) ? baseName as FontNames : undefined;
   const std = stdName ? StandardFont.load(stdName) : null;
-  const ascent = n(get(descriptor, 'Ascent'), n(get(descriptor, 'CapHeight'), std?.Ascender ?? bbox[3] * type3Scale));
-  const descent = n(get(descriptor, 'Descent'), std?.Descender ?? bbox[1] * type3Scale);
+  // The numbers in the descriptor of a Type3 font are in its glyph space, like its FontBBox: they go
+  // through the font matrix too. Chrome writes Type3 fonts with a flipped matrix and a negative CapHeight;
+  // read as it stands, the box of such text lay a line below the text, and a click on the text missed it.
+  const metric = (name: string): number | undefined => {
+    const value = get(descriptor, name);
+    return value.isNumber() ? value.asNumber() * type3Scale : undefined;
+  };
+  const ascent = metric('Ascent') ?? metric('CapHeight') ?? std?.Ascender ?? bbox[3] * type3Scale;
+  const descent = metric('Descent') ?? std?.Descender ?? bbox[1] * type3Scale;
   const info: FontInfo = { key, objNum: id, resNames: [resName], baseName, subset, subtype, cidSubtype: subtype === 'Type0' ? s(get(desc, 'Subtype')) : undefined, embedded: !!file, fontFile: file, bold: !!(flags & 0x40000) || /bold/i.test(baseName), italic: !!(flags & 0x40) || /italic|oblique/i.test(baseName), serif: !!(flags & 2) || /^Times/.test(baseName), fixedPitch: !!(flags & 1) || /^Courier/.test(baseName), ascent, descent, standard14: stdName, wmode: enc.endsWith('-V') || /\/WMode\s+1\b/.test(embeddedEncoding) ? 1 : 0, encoding: enc, hasToUnicode: get(font, 'ToUnicode').isStream() };
   const cmap = toUnicodeMap(get(font, 'ToUnicode')), simple = subtype !== 'Type0';
   const baseEnc = stdName === 'Symbol' || stdName === 'ZapfDingbats' ? stdName : enc;

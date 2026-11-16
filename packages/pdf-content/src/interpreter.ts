@@ -136,8 +136,20 @@ export interface InterpretOptions {
     maxFormDepth?: number; /** Enable MuPDF fallback only for unsupported CMaps. Default true. */
     fallback?: boolean;
 }
+/** How often pages were read since the program started. Reading is the costly part of an edit; tests count it. */
+export const readStats = { pages: 0 };
+const gates = new WeakMap<mupdf.PDFDocument, (pageIndex: number) => void>();
+/**
+ * Lets the owner of a document refuse a page before it is read: the gate is called with the page index and
+ * throws to refuse. The application uses it for pages it has given up on, so that no path reads them again.
+ */
+export function setPageGate(doc: mupdf.PDFDocument, gate: ((pageIndex: number) => void) | undefined): void {
+    if (gate) gates.set(doc, gate); else gates.delete(doc);
+}
 /** Interpret content operators independently of MuPDF's text extraction, in PDF user space. */
 export function interpretPage(doc: mupdf.PDFDocument, pageIndex: number, opts: InterpretOptions = {}): PageModel {
+    gates.get(doc)?.(pageIndex);
+    readStats.pages++;
     const page = doc.loadPage(pageIndex), pobj = page.getObject(), userToPage = page.getTransform();
     const mediaBox = arr(pobj.getInheritable('MediaBox'), [0, 0, 612, 792]) as Rect;
     const cropBox = arr(pobj.getInheritable('CropBox'), mediaBox) as Rect;
@@ -615,6 +627,22 @@ export function interpretPage(doc: mupdf.PDFDocument, pageIndex: number, opts: I
                     text.destroy();
                 }
                 const nearest = nearestUnused(chars);
+                // The characters of text whose letters the file names, away from such runs, belong to that
+                // text: a letter of such a run takes none of them. It took the letters of a paragraph
+                // set again just under it, and of visible text when it was itself outside the page. Where the
+                // two kinds of text are drawn over each other, they share the characters as before.
+                const own = new Set<TextRun>(unsupported);
+                const areas = unsupported.map((run) => expand(run.bbox, Math.max(run.userSize, 1) * 0.5));
+                const inArea = (at: Point) => areas.some((a) => at[0] >= a[0] && at[0] <= a[2] && at[1] >= a[1] && at[1] <= a[3]);
+                for (const o of flattenObjects(model.objects)) {
+                    if (o.kind !== 'text' || own.has(o)) continue;
+                    const near = Math.max(o.userSize, 1) * 0.3;
+                    for (const g of o.glyphs) {
+                        if (!g.unicode || inArea(g.origin)) continue;
+                        const c = nearest(g.origin, g.unicode, near);
+                        if (c) c.used = true;
+                    }
+                }
                 for (const run of unsupported) {
                     for (const g of run.glyphs) {
                         const c = nearest(g.origin, g.unicode);
@@ -647,7 +675,7 @@ export function interpretPage(doc: mupdf.PDFDocument, pageIndex: number, opts: I
  * given); on equal distance the earlier character wins. Same choice as filtering and sorting every character
  * for every glyph, but through a grid, so a page of unmapped glyphs no longer costs glyphs x characters.
  */
-function nearestUnused<T extends { unicode: string; origin: Point; used: boolean }>(chars: T[]): (at: Point, unicode: string) => T | undefined {
+function nearestUnused<T extends { unicode: string; origin: Point; used: boolean }>(chars: T[]): (at: Point, unicode: string, within?: number) => T | undefined {
     const CELL = 24;
     const grid = new Map<string, number[]>();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -659,10 +687,11 @@ function nearestUnused<T extends { unicode: string; origin: Point; used: boolean
         if (list) list.push(index); else grid.set(key, [index]);
         minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
     });
-    return (at, unicode) => {
+    return (at, unicode, within = Infinity) => {
         if (!grid.size || !Number.isFinite(at[0]) || !Number.isFinite(at[1])) return undefined;
         const cx = cell(at[0]), cy = cell(at[1]);
-        const reach = Math.max(Math.abs(cx - minX), Math.abs(cx - maxX), Math.abs(cy - minY), Math.abs(cy - maxY));
+        // no further than `within` from the point, when given: the rings beyond it are not visited
+        const reach = Math.min(Math.max(Math.abs(cx - minX), Math.abs(cx - maxX), Math.abs(cy - minY), Math.abs(cy - maxY)), Math.ceil(within / CELL) + 1);
         let best = -1, bestDistance = Infinity;
         const visit = (x: number, y: number) => {
             const list = grid.get(`${x},${y}`);
@@ -671,6 +700,7 @@ function nearestUnused<T extends { unicode: string; origin: Point; used: boolean
                 const c = chars[index];
                 if (c.used || (unicode && unicode !== c.unicode)) continue;
                 const distance = Math.hypot(c.origin[0] - at[0], c.origin[1] - at[1]);
+                if (distance > within) continue;
                 if (distance < bestDistance || (distance === bestDistance && index < best)) { best = index; bestDistance = distance; }
             }
         };

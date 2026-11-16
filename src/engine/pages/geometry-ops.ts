@@ -52,6 +52,11 @@ export const geometryOps = {
     const out: Record<number, Margins | null> = {};
     for (let k = 0; k < indices.length; k++) {
       if (request.cancelled()) throw new Error('CANCELLED');
+      // A page that is too complex to show is left out; the app tells the user (stuck-call guard).
+      if (ctx.skipBlocked(args.docId, indices[k])) {
+        out[args.pageIds[k]] = null;
+        continue;
+      }
       out[args.pageIds[k]] = detectMargins(pdf, indices[k], args.padding ?? 6);
       if (k % 10 === 9) { request.progress({ done: k + 1, total: indices.length }); await request.yield(); }
     }
@@ -88,6 +93,8 @@ export const geometryOps = {
     for (const page of pages) {
       if (wanted && !wanted.has(page.id)) continue;
       if (request.cancelled()) throw new Error('CANCELLED');
+      // A page that is too complex to show is not looked at, and so never offered as blank.
+      if (ctx.skipBlocked(args.docId, page.index)) continue;
       const info = inspectBlank(pdf, page.index);
       if (info.ink <= maxInk && !info.hasText && info.annotations === 0) out.push({ ...info, pageId: page.id });
       if (page.index % 10 === 9) { request.progress({ done: page.index + 1, total: pages.length }); await request.yield(); }

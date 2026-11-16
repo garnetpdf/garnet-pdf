@@ -2,9 +2,10 @@ import type { EngineContext } from '../context';
 import type { PageId } from '../../shared/engine-api';
 import { indicesOf, pageMutation, sourcePages, type OutputFile, type PageBoxInfo, type PageOpResult, type PageSource } from '../pages/common';
 export type { OutputFile, PageBoxInfo, PageOpResult, PageSource } from '../pages/common';
-import type { OperationRequest } from './core';
+import { ops as coreOps, type OperationRequest } from './core';
 import { appendOutline, assemble, openSource, outlineSubset, PageCopier, saveDocument, type CopyStats } from '../pages/assembly';
 import { afterInsert, labelStrings, readLabelRanges, writeLabelRanges, type LabelRange } from '../pages/labels';
+import { extractedFileNames } from '../pages/names';
 import { contentStreams, cropBox, hashBytes, hashString, mediaBox, pageRefs, pageRotation, rawStreamBytes, type Doc, type Obj } from '../pages/pdf';
 import { deletePages, dropTarget, insertBlankPages, movePages, reorderTo, retargetPageReferences, rotatePages } from '../pages/structure';
 import { geometryOps } from '../pages/geometry-ops';
@@ -31,6 +32,8 @@ declare module '../../shared/engine-api' {
     'pages.getLabels': { args: DocArg; result: { ranges: LabelRange[] | null; labels: string[] } };
     'pages.setLabels': { args: DocArg & { ranges: LabelRange[] | null }; result: PageOpResult };
     'pages.fingerprints': { args: DocArg & { pageIds: PageId[] }; result: Record<number, string> };
+    /** A small picture of a page together with the fingerprint of exactly what was drawn, read in the same step. */
+    'pages.thumbnail': { args: DocArg & { pageId: PageId; scale: number; annots?: boolean; forms?: boolean }; result: { pixels: Uint8ClampedArray; width: number; height: number; fingerprint: string } };
     'pages.boxes': { args: DocArg & { pageIds?: PageId[] }; result: PageBoxInfo[] };
   }
 }
@@ -74,8 +77,21 @@ function ab(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.byteLength === bytes.byteLength && bytes.byteOffset === 0 ? (bytes.buffer as ArrayBuffer) : Uint8Array.from(bytes).buffer;
 }
 
-function fingerprint(page: Obj): string {
-  let h = hashString(page.resolve().toString());
+/**
+ * What is switched on or off for viewing only, and so changes how pages look without changing the
+ * pages: the layers that are shown. It goes into every page's fingerprint, so a thumbnail kept for
+ * one set of layers is never shown for another.
+ */
+function viewSeed(pdf: Doc): number | undefined {
+  const count = pdf.countLayers();
+  if (!count) return undefined;
+  let shown = 'layers:';
+  for (let i = 0; i < count; i++) shown += pdf.isLayerVisible(i) ? '1' : '0';
+  return hashString(shown);
+}
+
+function fingerprint(page: Obj, seed?: number): string {
+  let h = hashString(page.resolve().toString(), seed);
   const resources = page.getInheritable('Resources');
   if (resources.isDictionary()) {
     h = hashString(resources.resolve().toString(), h);
@@ -129,7 +145,7 @@ const methods = {
   },
   'pages.rotate': (ctx: EngineContext, args: PagesArg & { delta: number }) => {
     const indices = indicesOf(ctx, args.docId, args.pageIds);
-    const label = args.delta === 90 ? 'Rotate clockwise' : args.delta === -90 || args.delta === 270 ? 'Rotate counterclockwise' : 'Rotate pages';
+    const label = args.delta === 90 ? 'Rotate right' : args.delta === -90 || args.delta === 270 ? 'Rotate left' : 'Rotate pages';
     return pageMutation(ctx, args.docId, label, [...args.pageIds], (pdf) => rotatePages(pdf, indices, args.delta));
   },
   'pages.duplicate': (ctx: EngineContext, args: PagesArg & { at?: number }) => {
@@ -196,14 +212,13 @@ const methods = {
   'pages.extract': (ctx: EngineContext, args: PagesArg & { each?: boolean; deleteAfter?: boolean; baseName?: string }) => {
     const indices = indicesOf(ctx, args.docId, args.pageIds).sort((a, b) => a - b);
     const { pdf } = ctx.get(args.docId);
-    const base = (args.baseName || 'Pages').replace(/\.pdf$/i, '');
+    const names = extractedFileNames(args.baseName, indices, Boolean(args.each));
     const groups = args.each ? indices.map((i) => [i]) : [indices];
-    const files: OutputFile[] = groups.map((group) => {
+    const files: OutputFile[] = groups.map((group, k) => {
       const built = assemble([{ pdf, indices: group }], { bookmarks: 'subset', labels: true });
       try {
         const bytes = saveDocument(built.pdf);
-        const name = args.each ? `${base} - page ${group[0] + 1}.pdf` : `${base} - pages.pdf`;
-        return { name, bytes: ab(bytes), pageCount: group.length };
+        return { name: names[k], bytes: ab(bytes), pageCount: group.length };
       } finally {
         built.pdf.destroy();
       }
@@ -272,13 +287,22 @@ const methods = {
   'pages.fingerprints': (ctx: EngineContext, args: DocArg & { pageIds: PageId[] }) => {
     const { pdf } = ctx.get(args.docId);
     const out: Record<number, string> = {};
+    const seed = viewSeed(pdf);
     for (const id of args.pageIds) {
       let index: number;
       try { index = ctx.pageIndex(args.docId, id); } catch { continue; }
       if (index >= pdf.countPages()) continue;
-      out[id] = fingerprint(pdf.findPage(index));
+      out[id] = fingerprint(pdf.findPage(index), seed);
     }
     return out;
+  },
+  'pages.thumbnail': (ctx: EngineContext, args: DocArg & { pageId: PageId; scale: number; annots?: boolean; forms?: boolean }) => {
+    const { pdf } = ctx.get(args.docId);
+    const drawn = coreOps['core.render'](ctx, { docId: args.docId, pageId: args.pageId, scale: args.scale, dpr: 1, annots: args.annots, forms: args.forms });
+    // Read after drawing (drawing can bring the look of a comment up to date) and in the same step,
+    // so no change to the document can come between the picture and its fingerprint.
+    const print = fingerprint(pdf.findPage(ctx.pageIndex(args.docId, args.pageId)), viewSeed(pdf));
+    return { pixels: drawn.pixels!, width: drawn.width, height: drawn.height, fingerprint: print };
   },
   'pages.boxes': (ctx: EngineContext, args: DocArg & { pageIds?: PageId[] }) => {
     const { pdf } = ctx.get(args.docId);

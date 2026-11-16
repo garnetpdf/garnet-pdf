@@ -647,6 +647,7 @@ export function NotePopup({ page, item, draft }: { page: EditPage; item?: AnnotS
         ref={area}
         aria-label="Note text"
         dir="auto"
+        spellCheck
         value={text}
         placeholder="Add a note"
         onChange={(e) => setText(e.target.value)}
@@ -683,6 +684,7 @@ export function NotePopup({ page, item, draft }: { page: EditPage; item?: AnnotS
           >
             <input
               aria-label="Reply"
+              spellCheck
               placeholder={authorName() ? `Reply as ${authorName()}` : 'Reply'}
               value={reply}
               dir="auto"

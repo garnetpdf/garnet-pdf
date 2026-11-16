@@ -1,9 +1,10 @@
 import bidiFactory from 'bidi-js';
 import type { PDFDocument } from 'mupdf';
 import type { PageModel } from '@garnet/pdf-content';
-import type { Paragraph, TextDirection } from './paragraphs';
-import { chooseFont, normaliseFontName, type ChosenFont } from './fonts';
-import { shape } from './shaping';
+import { isNumberMarker, type Paragraph, type TextDirection } from './paragraphs';
+import { chooseFont, normaliseFontName, substituteNotice, type ChosenFont } from './fonts';
+import { familyKey } from './font-names';
+import { shape, supports } from './shaping';
 import type { StyledText, TextCommitArgs, TextStyle } from './types';
 import { hasSimulatedItalic } from './style';
 
@@ -30,10 +31,27 @@ export interface LayoutLine {
 export interface ParagraphLayout {
   text: string;
   lines: LayoutLine[];
+  /** Left edge and width of the frame the lines were set in. */
+  left: number;
   width: number;
+  /** Where the text itself starts and ends: the smallest and largest x of any line. */
+  ink: [number, number];
+  /** True when a line was broken because it reached the frame, not by a line break in the text. */
+  wrapped: boolean;
   leading: number;
   notices: string[];
   overflow: boolean;
+  /** Where the text after the number of the first line begins, when it was kept (see Paragraph.numberStop). */
+  numberStop?: number;
+}
+/**
+ * A frame for a paragraph that grows along its line (see growth.ts): as wide as the text may get before it
+ * has to wrap, placed so that the start, end or middle of the text stays where it is.
+ */
+export interface LayoutFrame {
+  left: number;
+  width: number;
+  alignment: 'left' | 'right' | 'centre';
 }
 export const defaultStyle: TextStyle = {
   family: 'Carlito',
@@ -51,7 +69,8 @@ function checkedStyle(style: TextStyle): TextStyle {
     !Number.isFinite(style.charSpacing) ||
     Math.abs(style.charSpacing) > 100 ||
     style.color.length !== 3 ||
-    !style.color.every((c) => Number.isFinite(c) && c >= 0 && c <= 1)
+    !style.color.every((c) => Number.isFinite(c) && c >= 0 && c <= 1) ||
+    (style.rise !== undefined && !(Number.isFinite(style.rise) && Math.abs(style.rise) <= 512))
   )
     throw new Error('Invalid paragraph formatting.');
   return style;
@@ -77,6 +96,7 @@ function styledSpans(p: Paragraph | undefined, args: TextCommitArgs): StyledText
   let from = 0;
   for (const line of p.lines)
     for (const run of p.boxTag ? [...line.runs].sort((a, b) => a.z - b.z) : line.runs) {
+      const rise = line.rises?.[run.id];
       if (run.actualTextSpan && seen.has(run.actualTextSpan)) continue;
       if (run.actualTextSpan) seen.add(run.actualTextSpan);
       const text = run.actualText ?? run.text,
@@ -89,6 +109,8 @@ function styledSpans(p: Paragraph | undefined, args: TextCommitArgs): StyledText
         color: run.fill ?? p.dominantStyle.color,
         charSpacing: run.charSpacing * run.userScale[0],
         ...(hasSimulatedItalic(run) ? { italic: true } : {}),
+        // a mark beside a word stays above or below the line (see ParagraphLine.rises)
+        ...(rise ? { rise } : {}),
       };
       const key = JSON.stringify(candidate),
         s = styleCache.get(key) ?? candidate;
@@ -126,12 +148,16 @@ export async function layoutParagraph(
   model: PageModel,
   p: Paragraph | undefined,
   args: TextCommitArgs,
+  frame?: LayoutFrame,
 ): Promise<ParagraphLayout> {
   const base = checkedStyle({ ...defaultStyle, ...p?.dominantStyle, ...args.style });
-  const autoWidth = args.box?.autoWidth ?? (p?.autoWidth && args.width === undefined) ?? false;
-  const width = autoWidth
-    ? 100000
-    : (args.width ?? (args.box ? args.box.bbox[2] - args.box.bbox[0] : p!.bbox[2] - p!.bbox[0]));
+  const autoWidth =
+    !frame && (args.box?.autoWidth ?? (p?.autoWidth && args.width === undefined) ?? false);
+  let width = frame
+    ? frame.width
+    : autoWidth
+      ? 100000
+      : (args.width ?? (args.box ? args.box.bbox[2] - args.box.bbox[0] : p!.bbox[2] - p!.bbox[0]));
   const leading = args.leading ?? p?.leading ?? base.size * 1.2;
   if (
     !Number.isFinite(width) ||
@@ -203,14 +229,58 @@ export async function layoutParagraph(
     offset += value.length;
   }
   const notices = new Set<string>();
+  const textOf = (segment: Segment) => text.slice(segment.start, segment.end).replace(/\n/g, '');
+  const choose = (segment: Segment) =>
+    chooseFont(doc, model.fonts[segment.style.fontKey ?? ''], textOf(segment), segment.style);
+  // Pieces with letters first: each gets the font for its letters.
+  const lettered = (segment: Segment) => /\p{Letter}/u.test(textOf(segment));
+  for (const segment of segments) if (lettered(segment)) segment.font = await choose(segment);
+  // Spaces, numbers and signs between them take the font of the letters next to them, when that font has
+  // them. Chosen by themselves, the numbers and spaces of an Arabic paragraph were set in a Latin font, and
+  // the user was told that the whole text had got another font.
+  const sameWish = (a: Segment, b: Segment) =>
+    a.style.fontKey === b.style.fontKey &&
+    a.style.family === b.style.family &&
+    a.style.bold === b.style.bold &&
+    a.style.italic === b.style.italic;
+  for (const [index, segment] of segments.entries()) {
+    if (segment.font) continue;
+    const value = textOf(segment);
+    const neighbours = [
+      segments.slice(0, index).findLast((other) => other.font && sameWish(other, segment)),
+      segments.slice(index + 1).find((other) => other.font && sameWish(other, segment)),
+    ];
+    for (const neighbour of neighbours)
+      if (!segment.font && neighbour?.font && (await supports(neighbour.font.program, value)))
+        segment.font = neighbour.font;
+    segment.font ??= await choose(segment);
+  }
+  // One notice for each font of the document that could not be used: it names the font most of the letters
+  // got instead, and there is none when most letters kept the family they had.
+  const wishes = new Map<
+    string,
+    { wanted: string; got: Map<string, { letters: number; lacking: boolean }> }
+  >();
   for (const segment of segments) {
-    segment.font = await chooseFont(
-      doc,
-      model.fonts[segment.style.fontKey ?? ''],
-      text.slice(segment.start, segment.end).replace(/\n/g, ''),
-      segment.style,
+    const font = segment.font!;
+    if (font.note) notices.add(font.note);
+    const wanted = font.instead?.of ?? font.family;
+    const value = textOf(segment);
+    const letters =
+      (value.match(/\p{Letter}/gu)?.length ?? 0) * 1000 + value.replace(/\s/g, '').length;
+    const wish = wishes.get(familyKey(wanted)) ?? { wanted, got: new Map() };
+    wishes.set(familyKey(wanted), wish);
+    const got = wish.got.get(font.family) ?? { letters: 0, lacking: false };
+    got.letters += letters;
+    got.lacking ||= Boolean(font.instead?.lacking);
+    wish.got.set(font.family, got);
+  }
+  for (const wish of wishes.values()) {
+    const [family, most] = [...wish.got.entries()].reduce((best, entry) =>
+      entry[1].letters > best[1].letters ? entry : best,
     );
-    if (segment.font.notice) notices.add(segment.font.notice);
+    const notice = substituteNotice(wish.wanted, family, most.lacking);
+    if (notice) notices.add(notice);
   }
   const cache = new Map<string, Promise<LayoutRun[]>>();
   const runsFor = (start: number, end: number): Promise<LayoutRun[]> => {
@@ -232,7 +302,9 @@ export async function layoutParagraph(
             s.style.charSpacing,
           );
           if (shaped.glyphs.some((g) => g.g === 0))
-            throw new Error(`The selected font cannot shape "${value}".`);
+            throw new Error(
+              `The chosen font does not have all the letters of "${value}". Choose another font.`,
+            );
           return {
             text: value,
             start: a,
@@ -270,6 +342,39 @@ export async function layoutParagraph(
     i = end;
   }
   if (boundaries.at(-1) !== text.length) boundaries.push(text.length);
+  const alignment =
+    frame?.alignment ?? args.alignment ?? p?.alignment ?? (direction === 'rtl' ? 'right' : 'left');
+  // The text after the number of a heading or list item starts where it started: "2." at the margin and
+  // "Method" at its tab, not one space after the number. The space after the number is widened to reach it.
+  let numberSpace = -1,
+    numberExtra = 0;
+  const opening = /^(\S{1,8}) /u.exec(text);
+  if (
+    p?.numberStop !== undefined &&
+    direction === 'ltr' &&
+    (alignment === 'left' || alignment === 'justified') &&
+    opening &&
+    isNumberMarker(opening[1])
+  ) {
+    numberSpace = opening[1].length;
+    numberExtra = Math.max(0, p.numberStop - (await measure(0, numberSpace + 1)));
+  }
+  // The edit box and this engine do not measure text to the same hair. Where the box showed a growing line
+  // as one line, or as wrapped, and the text is within a few hundredths of the frame, follow the box: what
+  // was on screen while typing is what gets written.
+  if (frame && args.shown && !text.includes('\n')) {
+    const natural =
+      (await measure(0, text.length - (text.match(/[ \t]+$/)?.[0].length ?? 0))) + numberExtra;
+    if (args.shown === 'one-line' && natural > width && natural <= width * 1.04) width = natural;
+    else if (args.shown === 'wrapped' && natural <= width && natural > width * 0.96)
+      width = natural - 0.05;
+  }
+  // The width of a paragraph of the page is the width of its ink, and a line is measured by the advances of
+  // its letters, which reach a little past the ink (the white beside the last letter). Typeset again in its
+  // own width, the widest line of a paragraph was a hair too long and lost its last word to a new line. A
+  // paragraph set in its own width may therefore run a quarter of a letter height over it.
+  const slack = !frame && p ? Math.min(base.size * 0.25, 3) : 0.01;
+  let wrapped = false;
   const lineRanges: Array<[number, number]> = [];
   let start = 0,
     best = 0;
@@ -278,10 +383,11 @@ export async function layoutParagraph(
       hard = candidate.endsWith('\n'),
       trimmedEnd = end - (candidate.match(/[ \t\n]+$/)?.[0].length ?? 0);
     const w = await measure(start, trimmedEnd);
-    const available = width - (lineRanges.length ? hangingIndent : 0);
-    if (w > available + 0.01 && best > start) {
+    const available = width - (lineRanges.length ? hangingIndent : numberExtra);
+    if (w > available + slack && best > start) {
       lineRanges.push([start, best]);
       start = best;
+      wrapped = true;
     }
     best = end;
     if (hard) {
@@ -292,31 +398,58 @@ export async function layoutParagraph(
   }
   if (start < text.length) lineRanges.push([start, text.length]);
   if (!lineRanges.length && !text)
-    return { text, lines: [], width: 0, leading, notices: [...notices], overflow: false };
+    return {
+      text,
+      lines: [],
+      left: frame?.left ?? args.box?.bbox[0] ?? p?.bbox[0] ?? 0,
+      width: 0,
+      ink: [0, 0],
+      wrapped: false,
+      leading,
+      notices: [...notices],
+      overflow: false,
+    };
   const frameWidth = autoWidth
     ? Math.max(
         1,
         ...(await Promise.all(
-          lineRanges.map(([a, b]) =>
-            measure(a, b - (text.slice(a, b).match(/[ \t\n]+$/)?.[0].length ?? 0)),
+          lineRanges.map(
+            async ([a, b], i) =>
+              (await measure(a, b - (text.slice(a, b).match(/[ \t\n]+$/)?.[0].length ?? 0))) +
+              (i ? 0 : numberExtra),
           ),
         )),
       )
     : width;
-  const alignment = args.alignment ?? p?.alignment ?? (direction === 'rtl' ? 'right' : 'left');
   const firstBaseline =
     args.box?.baseline?.[1] ?? p?.lines[0].baseline ?? args.box!.bbox[1] + base.size;
-  const left = args.box?.bbox[0] ?? p!.bbox[0];
+  const left = frame?.left ?? args.box?.bbox[0] ?? p!.bbox[0];
   let overflow = false;
+  const ink: [number, number] = [Infinity, -Infinity];
   const lines: LayoutLine[] = [];
   for (let i = 0; i < lineRanges.length; i++) {
     const [a, end] = lineRanges[i],
       b = end - (text.slice(a, end).match(/[ \t\n]+$/)?.[0].length ?? 0);
     const runs = await runsFor(a, b);
+    if (i === 0 && numberSpace >= 0) {
+      // measured in the line itself: a space before a capital is often kerned closer than it is alone
+      let reach = 0;
+      for (const run of runs)
+        for (const g of run.glyphs) if (run.start + g.cluster <= numberSpace) reach += g.advance;
+      const extra = (p?.numberStop ?? 0) - reach;
+      for (const run of runs) {
+        if (extra <= 0 || numberSpace < run.start || numberSpace >= run.end) continue;
+        const space = run.glyphs.find((g) => g.cluster === numberSpace - run.start);
+        if (space) {
+          space.advance += extra;
+          run.width += extra;
+        }
+      }
+    }
     const natural = runs.reduce((n, r) => n + r.width, 0);
     const inset = i ? hangingIndent : 0,
       available = frameWidth - inset;
-    overflow ||= natural > available + 0.02;
+    overflow ||= natural > available + slack + 0.01;
     // UAX #9 reordering is applied to each wrapped line, including trailing reset.
     const indices = Array.from({ length: b - a }, (_, j) => a + j);
     for (const [from, to] of bidi.getReorderSegments(text, levels, a, Math.max(a, b - 1))) {
@@ -345,6 +478,7 @@ export async function layoutParagraph(
       !text.slice(a, end).endsWith('\n')
         ? Math.max(0, (available - natural) / spaces)
         : 0;
+    ink[0] = Math.min(ink[0], x);
     for (const run of visual) {
       run.x = x;
       // HarfBuzz cluster indices are UTF-16. A standalone space always shapes to one glyph;
@@ -365,6 +499,7 @@ export async function layoutParagraph(
       }
       x += run.width;
     }
+    ink[1] = Math.max(ink[1], x);
     // Keep logical insertion order; x contains the per-line visual position.
     lines.push({
       text: text.slice(a, b),
@@ -375,5 +510,16 @@ export async function layoutParagraph(
       width: x - left,
     });
   }
-  return { text, lines, width: frameWidth, leading, notices: [...notices], overflow };
+  return {
+    text,
+    lines,
+    left,
+    width: frameWidth,
+    ink,
+    wrapped,
+    leading,
+    notices: [...notices],
+    overflow,
+    numberStop: numberSpace >= 0 ? p?.numberStop : undefined,
+  };
 }

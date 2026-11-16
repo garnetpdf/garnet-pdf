@@ -26,7 +26,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { FileDescriptor, RecentFile, RecoveryEntry } from '../shared/ipc';
+import {
+  clampRecoveryInterval,
+  recoveryIntervalChoices,
+  recoveryIntervalLabel,
+  type FileDescriptor,
+  type RecentFile,
+  type RecoveryEntry,
+} from '../shared/ipc';
 import type { DocumentInfo, EngineOps, JournalState, OutlineItem } from '../shared/engine-api';
 import { activeTab, useApp, type Tab } from './store';
 import {
@@ -55,12 +62,16 @@ import {
   Toast,
   Toolbar,
 } from './ui';
+import { SpellingSettings } from './spelling';
 import { installShortcutHints, isMac, keys, setPlatform } from './ui/platform';
 import './ui/platform.css';
 import { runMenuCommand } from './menu-commands';
 import { Viewer } from './viewer/Viewer';
-import { CSS_DPI, Thumbnail } from './viewer/PageView';
+import { CSS_DPI } from './viewer/PageView';
 import { cache } from './viewer/render-cache';
+import { ThumbnailSidebar } from './plugins/organize/ThumbnailSidebar';
+import { blockedPages, pageCountText } from './viewer/not-shown-store';
+import { pageNotShown } from '../engine/guard';
 
 /** Name, version, licence and links, at the foot of Settings. Links open in the browser only after a click. */
 function About() {
@@ -90,6 +101,13 @@ function About() {
           {link('garnetpdf.com', 'https://garnetpdf.com')}
           {link('Source code', 'https://garnetpdf.com/source')}
           {link('Licences', 'https://garnetpdf.com/licences')}
+          <button
+            type="button"
+            className="link"
+            onClick={() => void window.garnet.checkForUpdates().catch(() => undefined)}
+          >
+            Check for updates
+          </button>
         </p>
         <p className="muted">
           Free software under the GNU Affero General Public License, version 3. Made by{' '}
@@ -99,6 +117,14 @@ function About() {
     </section>
   );
 }
+// The main process is told which files the tabs hold: no save, Save As or export ever replaces one of them.
+let openInTabs = '';
+useApp.subscribe((state) => {
+  const handles = [...new Set(state.tabs.map((t) => t.file.handle).filter(Boolean))];
+  if (handles.join() === openInTabs) return;
+  openInTabs = handles.join();
+  void window.garnet.setOpenFiles(handles).catch(() => undefined);
+});
 let started = false;
 async function openFiles(files: FileDescriptor[]) {
   for (const file of files) {
@@ -110,9 +136,17 @@ async function openFiles(files: FileDescriptor[]) {
       }
       const bytes = await window.garnet.readFile(file.handle);
       let password: string | undefined, info: DocumentInfo;
+      // The engine keeps no copy of the file: when a document needs a fresh worker it asks for the file
+      // again, under whatever name the document has by then (it may have been saved under another).
+      const opened: { docId?: string } = {};
+      const source = () => {
+        const tab = useApp.getState().tabs.find((t) => t.info.docId === opened.docId);
+        return window.garnet.rereadFile((tab?.file ?? file).handle, opened.docId ?? '');
+      };
       for (;;) {
         try {
-          info = await engine.call('core.open', { bytes: bytes.slice(0), password });
+          info = await engine.call('core.open', { bytes: bytes.slice(0), password, source });
+          opened.docId = info.docId;
           break;
         } catch (e) {
           if (!String(e).includes('PASSWORD')) throw e;
@@ -178,7 +212,9 @@ async function openFiles(files: FileDescriptor[]) {
       toast(
         text.includes('DAMAGED_FILE')
           ? `${file.name} is damaged and cannot be opened.`
-          : `Could not open ${file.name}: ${text}`,
+          : text.includes('UNSUPPORTED_FILE')
+            ? `${file.name} uses a newer kind of PDF that Garnet PDF cannot open yet.`
+            : `Could not open ${file.name}: ${text}`,
       );
     }
   }
@@ -429,7 +465,9 @@ export function App() {
     [journal, setJournal] = useState<JournalState>({ position: 0, steps: [] }),
     [printing, setPrinting] = useState<{ page: number; total: number } | null>(null),
     [aboutOpen, setAboutOpen] = useState(false),
-    [fullscreen, setFullscreen] = useState(false);
+    [fullscreen, setFullscreen] = useState(false),
+    // Pages the last search had to leave out (too complex to show, or text that cannot be read).
+    [unsearched, setUnsearched] = useState(0);
   const mac = state.platform === 'darwin';
   const printCancel = useRef(false),
     draggedTab = useRef<string | null>(null);
@@ -538,17 +576,31 @@ export function App() {
     }
     printCancel.current = false;
     let completed = 0;
+    // Pages that cannot be drawn (too complex to show, or content this version cannot decode) are left out
+    // and the rest is printed; the user is told how many.
+    let leftOut = 0;
     const printId = await window.garnet.printStream.begin({ copies, grayscale, sizing });
     try {
       for (const index of indices) {
         if (printCancel.current) return;
-        setPrinting({ page: completed + 1, total: indices.size });
+        setPrinting({ page: completed + leftOut + 1, total: indices.size });
         const p = t.info.pages[index];
-        const r = await engine.call(
-          'core.render',
-          { docId: t.info.docId, pageId: p.id, scale: 300 / 72, dpr: 1, annots: true, forms: true },
-          { priority: 10 },
-        );
+        if (blockedPages(t.info.docId).includes(p.id)) {
+          leftOut++;
+          continue;
+        }
+        let r: EngineOps['core.render']['result'];
+        try {
+          r = await engine.call(
+            'core.render',
+            { docId: t.info.docId, pageId: p.id, scale: 300 / 72, dpr: 1, annots: true, forms: true },
+            { priority: 10 },
+          );
+        } catch (e) {
+          if (!pageNotShown(e)) throw e;
+          leftOut++;
+          continue;
+        }
         const canvas = document.createElement('canvas');
         canvas.width = r.width;
         canvas.height = r.height;
@@ -565,7 +617,13 @@ export function App() {
         });
         completed++;
       }
-      if (!printCancel.current) await window.garnet.printStream.finish(printId);
+      if (leftOut)
+        toast(
+          completed
+            ? `${pageCountText(leftOut)} could not be drawn and ${leftOut === 1 ? 'was' : 'were'} left out of the print.`
+            : 'Nothing was printed: the chosen pages could not be drawn.',
+        );
+      if (!printCancel.current && completed) await window.garnet.printStream.finish(printId);
     } finally {
       await window.garnet.printStream.cancel(printId);
       setPrinting(null);
@@ -601,8 +659,9 @@ export function App() {
     });
     const close = window.garnet.onCloseRequested(() => {
       void (async () => {
+        // Cancel at a question ends it here: the window stays and a Quit that asked is over.
         for (const t of [...useApp.getState().tabs]) if (!(await closeTab(t.info.docId))) return;
-        await window.garnet.window.close();
+        await window.garnet.window.answerClose();
       })();
     });
     // The menu bar of a Mac (and the hidden shortcut menu elsewhere) sends its commands here.
@@ -693,11 +752,13 @@ export function App() {
       .catch(() => {});
   }, [tab?.info.docId, tab?.info.revision, host.snapshot()]);
   useEffect(() => {
+    setUnsearched(0);
     if (!tab || !state.query) {
       state.set({ hits: [] });
       return;
     }
     const controller = new AbortController();
+    const skipped = new Set<number>();
     const timer = setTimeout(() => {
       void engine
         .call(
@@ -711,6 +772,15 @@ export function App() {
           {
             signal: controller.signal,
             onProgress: (data) => {
+              if (
+                data &&
+                typeof data === 'object' &&
+                (data as { type?: string }).type === 'searchSkipped'
+              ) {
+                skipped.add((data as { pageId: number }).pageId);
+                if (!controller.signal.aborted) setUnsearched(skipped.size);
+                return;
+              }
               if (data && typeof data === 'object' && 'hit' in data)
                 useApp.getState().set({
                   hits: [
@@ -752,7 +822,7 @@ export function App() {
           }
         })().catch((e) => toast(`Recovery snapshot: ${String(e)}`));
       },
-      Math.max(10, state.settings.recoveryIntervalSeconds) * 1000,
+      clampRecoveryInterval(state.settings.recoveryIntervalSeconds) * 1000,
     );
     return () => clearInterval(interval);
   }, [state.settings.recoveryIntervalSeconds]);
@@ -899,6 +969,12 @@ export function App() {
               return (
                 <Button
                   key={item.id}
+                  // In a window up to 1100 pixels wide only the picture of the button is shown. Its
+                  // name then came from the tooltip, which has other words ("Rotate pages right" for
+                  // "Rotate right", and the shortcut where there is one), so a screen reader, and
+                  // anything else that asks for the button by its name, met another name on a small
+                  // screen. The name is the same at every width.
+                  aria-label={item.label || command.title}
                   title={
                     command.shortcut
                       ? `${command.title} (${keys(command.shortcut)})`
@@ -1012,15 +1088,7 @@ export function App() {
               <h2 className="panel-title">{state.sidebar}</h2>
               <div className="sidebar-scroll">
                 {state.sidebar === 'Thumbnails' ? (
-                  tab.info.pages.map((p) => (
-                    <Thumbnail
-                      key={p.id}
-                      tab={tab}
-                      page={p}
-                      active={tab.page === p.index}
-                      onClick={() => state.updateTab(tab.info.docId, { page: p.index })}
-                    />
-                  ))
+                  <ThumbnailSidebar tab={tab} />
                 ) : state.sidebar === 'Bookmarks' && !host.panels.left.has('Bookmarks') ? (
                   <Outline
                     items={tab.info.outline}
@@ -1105,6 +1173,11 @@ export function App() {
                     ? `${state.hitIndex + 1} of ${state.hits.length}`
                     : '0 results'}
                 </span>
+                {unsearched > 0 && (
+                  <span className="muted" data-testid="find-unsearched" role="status">
+                    {pageCountText(unsearched)} could not be searched
+                  </span>
+                )}
                 <label>
                   <input
                     type="checkbox"
@@ -1343,19 +1416,26 @@ export function App() {
             />
           </label>
           <label className="field">
-            Recovery interval (seconds)
-            <input
-              type="number"
-              min={10}
-              max={3600}
-              value={state.settings.recoveryIntervalSeconds}
+            Save a recovery copy every
+            <select
+              aria-label="Recovery interval"
+              value={clampRecoveryInterval(state.settings.recoveryIntervalSeconds)}
               onChange={(e) =>
                 void host.ctx.settings.set({
-                  recoveryIntervalSeconds: Math.max(10, Number(e.target.value)),
+                  recoveryIntervalSeconds: clampRecoveryInterval(Number(e.target.value)),
                 })
               }
-            />
+            >
+              {recoveryIntervalChoices(state.settings.recoveryIntervalSeconds).map((seconds) => (
+                <option key={seconds} value={seconds}>
+                  {recoveryIntervalLabel(seconds)}
+                </option>
+              ))}
+            </select>
           </label>
+          <p className="settings-help">
+            If Garnet PDF closes unexpectedly, it offers your unsaved work from the latest copy.
+          </p>
           <label className="field">
             Enable PDF JavaScript
             <input
@@ -1365,6 +1445,7 @@ export function App() {
             />
           </label>
           <p className="settings-help">Scripts inside PDF files are switched off by default.</p>
+          <SpellingSettings />
           <About />
         </Dialog>
       )}

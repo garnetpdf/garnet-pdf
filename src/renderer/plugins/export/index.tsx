@@ -10,6 +10,7 @@ import {
   type PageSizeId,
 } from '../../../engine/tools/export/pages';
 import { formatBytes } from '../../../engine/tools/optimize/presets';
+import { pageNotShown } from '../../../engine/guard';
 import {
   errorText,
   Field,
@@ -118,6 +119,8 @@ function ImagesForm({
     abort.current = controller;
     setProgress({ done: 0, total: indices.length });
     let written = 0;
+    // Pages that cannot be drawn (too complex to show, or content this version cannot decode) are left out.
+    let leftOut = 0;
     try {
       const write = async (bytes: ArrayBuffer, index: number) => {
         await window.garnet.p4b.writeFile({
@@ -146,23 +149,35 @@ function ImagesForm({
         await withIsolatedCopy(ctx, docId, async (client, copy) => {
           for (const index of indices) {
             if (controller.signal.aborted) throw new Error('CANCELLED');
-            const image = await client.call(
-              'export.renderPage',
-              {
-                docId: copy.docId,
-                pageId: copy.pages[index].id,
-                dpi,
-                format,
-                quality,
-                hiddenLayers,
-              },
-              { signal: controller.signal },
-            );
-            await write(image.bytes, index);
+            const image = await client
+              .call(
+                'export.renderPage',
+                {
+                  docId: copy.docId,
+                  pageId: copy.pages[index].id,
+                  dpi,
+                  format,
+                  quality,
+                  hiddenLayers,
+                },
+                { signal: controller.signal },
+              )
+              .catch((cause) => {
+                if (!pageNotShown(cause)) throw cause;
+                leftOut++;
+                return null;
+              });
+            if (image) await write(image.bytes, index);
           }
         });
       }
-      ctx.ui.toast(`Exported ${plural(written, 'image')} to ${folder.name}.`);
+      ctx.ui.toast(
+        `Exported ${plural(written, 'image')} to ${folder.name}.${
+          leftOut
+            ? ` ${plural(leftOut, 'page')} could not be drawn and ${leftOut === 1 ? 'was' : 'were'} left out.`
+            : ''
+        }`,
+      );
       close();
     } catch (cause) {
       setProgress(null);

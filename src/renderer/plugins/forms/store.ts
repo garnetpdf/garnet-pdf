@@ -5,6 +5,7 @@
 import { create } from 'zustand';
 import type { PluginContext } from '../../plugin-host/types';
 import { activeTab, useApp } from '../../store';
+import { madeAgainAfterReopen } from '../../viewer/not-shown-store';
 import type { FormWidget } from '../../../engine/tools/forms/types';
 
 export type { FormWidget };
@@ -144,6 +145,7 @@ export function showToggle(widget: FormWidget, checked: boolean) {
 export async function setFieldValue(
   widget: FormWidget,
   patch: { value?: string; values?: string[]; checked?: boolean },
+  again = false,
 ): Promise<boolean> {
   const tab = activeTab();
   if (!tab) return false;
@@ -158,8 +160,25 @@ export async function setFieldValue(
     await refreshForms(true);
     return true;
   } catch (error) {
-    report(error);
     await refreshForms(true);
+    // The document had to be reopened as another copy while this entry was waiting, so the field has another
+    // number now. What was typed is not thrown away: it is sent again to the field of that name in that place.
+    if (!again && (error as { code?: string } | null)?.code === 'ENGINE_RESTARTED') {
+      const same = useForms
+        .getState()
+        .widgets.find(
+          (x) =>
+            x.name === widget.name &&
+            x.pageId === widget.pageId &&
+            x.type === widget.type &&
+            x.rect.every((value, i) => Math.abs(value - widget.rect[i]) < 0.5),
+        );
+      if (same && (await setFieldValue(same, patch, true))) {
+        madeAgainAfterReopen('a form entry');
+        return true;
+      }
+    }
+    report(error);
     return false;
   }
 }

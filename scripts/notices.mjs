@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import process from 'node:process';
+import { TextDecoder } from 'node:util';
 
 const compiledIn = [
   'react',
@@ -169,6 +170,88 @@ for (const file of readdirSync('resources/fonts')
     '',
   );
   count++;
+}
+// The spelling dictionaries (resources/dictionaries, fetched and checked by scripts/dictionaries.mjs).
+// For each language: where the word list comes from, its licence and the notice of its authors, as they
+// stand in Chromium's source tree; then the text of every licence named.
+const dictionaries = JSON.parse(readFileSync('resources/dictionaries/manifest.json', 'utf8'));
+const upstream = (name, encoding = 'utf8') =>
+  new TextDecoder(encoding)
+    .decode(readFileSync(join('resources/dictionaries/licences', name)))
+    .replace(/\r\n/g, '\n');
+// Some notices are an installation manual with the authors and the licence at the top: only those lines.
+const noticeOf = ({ file, encoding, lines, more }) => {
+  const text = upstream(file, encoding);
+  if (!lines) return text.trim();
+  const rows = text.split('\n');
+  return [lines, ...(more ? [more] : [])]
+    .map(([from, to]) =>
+      rows
+        .slice(from - 1, to)
+        .join('\n')
+        .trim(),
+    )
+    .join('\n\n[...]\n\n');
+};
+parts.push(
+  '='.repeat(100),
+  'Spelling dictionaries',
+  '',
+  'Garnet PDF checks spelling with the word lists below. They are installed with the application, as',
+  '.bdic files in its folder resources/dictionaries. The files are the ones the Chromium project builds for',
+  `its own spelling checker, taken unchanged from hunspell_dictionaries.zip of Electron ${dictionaries.electron}`,
+  `(SHA-256 ${dictionaries.archive.sha256}).`,
+  '',
+  'Each word list belongs to its authors and has its own licence. Source, licence and the notice of the',
+  "authors are given here as they stand in Chromium's source tree,",
+  `${dictionaries.tree.url}`,
+  `at revision ${dictionaries.tree.revision}. The word lists and affix files that the .bdic files`,
+  'are compiled from can be downloaded there; the tool that compiles them, convert_dict, is part of the',
+  'Chromium source code. The text of every licence named follows the list.',
+  '',
+);
+for (const language of dictionaries.languages) {
+  parts.push(
+    '-'.repeat(100),
+    `${language.name} (${language.file})`,
+    `Source: ${language.source}`,
+    `Licence: ${language.licence}`,
+    `Notice of the authors (${language.readme.file}):`,
+    '',
+    noticeOf(language.readme),
+    '',
+  );
+  count++;
+}
+parts.push(
+  '-'.repeat(100),
+  'Words added by Chromium',
+  '',
+  'Chromium added words to most of these lists. Its own notes on the collection say which, and under which',
+  'licences (README.chromium):',
+  '',
+  upstream('README.chromium').trim(),
+  '',
+);
+const LICENCE_TEXTS = {
+  'GPL-2.0': 'GNU General Public License, version 2',
+  'GPL-3.0': 'GNU General Public License, version 3',
+  'LGPL-2.1': 'GNU Lesser General Public License, version 2.1',
+  'LGPL-3.0': 'GNU Lesser General Public License, version 3',
+  'MPL-1.1': 'Mozilla Public License, version 1.1',
+  'MPL-2.0': 'Mozilla Public License, version 2.0',
+  'Apache-2.0': 'Apache License, version 2.0',
+  'BSD-3-Clause-OpenTaal': 'Revised BSD licence of the Dutch word list',
+};
+const named = new Set(dictionaries.languages.flatMap((language) => language.texts));
+for (const id of named)
+  if (!LICENCE_TEXTS[id]) throw new Error(`dictionaries: no licence text for ${id}`);
+for (const [id, title] of Object.entries(LICENCE_TEXTS)) {
+  if (!named.has(id)) continue;
+  parts.push('-'.repeat(100), `Licence text: ${title}`, '');
+  // printed once already, for the plug-ins of the Windows installer
+  if (id === 'LGPL-2.1') parts.push('The full text is above, under "The Windows installer".', '');
+  else parts.push(readFileSync(`resources/licences/${id}.txt`, 'utf8').trim(), '');
 }
 writeFileSync('resources/THIRD-PARTY-NOTICES.txt', parts.join('\n') + '\n');
 console.log(`notices: ${count} entries`);

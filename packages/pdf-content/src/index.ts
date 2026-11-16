@@ -1,9 +1,10 @@
 import './null-safe.js';
 export type * from './types.js';
 export { parseContent, serializeContent, serializeValue } from './parser.js';
-export { interpretPage, flattenObjects } from './interpreter.js';
+export { interpretPage, flattenObjects, setPageGate, readStats } from './interpreter.js';
 export type { InterpretOptions } from './interpreter.js';
 export { getFontProgram, encodeText, measureCodes, invalidateFontCache } from './fonts.js';
+export type { EditOptions } from './edits.js';
 export { transformObjects, deleteObjects, getTextReflowState, setFillColor, setStrokeColor, setStrokeWidth, setOpacity, reorderObjects, replaceImage, cropImage, insertImage, insertText, replaceTextRun, convertInlineImage, inlineImageConversionReason, expandSimpleForm, simpleFormExpansionReason, ContentEditError, StaleObjectError, UnsupportedEditError, GlyphPositionError } from './edits.js';
 export { concat, invert, point, transformRect } from './geometry.js';
 export { addImageSafe, addFontSafe, addSimpleFontSafe, resourceFingerprint, RESOURCE_KEY } from './resources.js';

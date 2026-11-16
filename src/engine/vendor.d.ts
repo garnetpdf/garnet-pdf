@@ -23,6 +23,8 @@ declare module 'harfbuzzjs/hbjs.js' {
   export interface HBFace {
     upem: number;
     collectUnicodes(): Uint32Array;
+    /** The bytes of one table of the font, or undefined when it has none (a view into HarfBuzz memory). */
+    reference_table(table: string): Uint8Array | undefined;
     destroy(): void;
   }
   export interface HBFont {

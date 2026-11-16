@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -6,11 +7,13 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from 'react';
-import { Bold, GripHorizontal, Italic, Plus } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Bold, Check, GripHorizontal, Italic, Plus, X } from 'lucide-react';
 import { Button, ColorPicker, NumberInput, Panel, SegmentedControl, Toolbar } from '../../ui';
 import {
   definePlugin,
   type EditPage,
+  type Matrix,
   type Point,
   type Rect,
   type SelectionItem,
@@ -19,7 +22,22 @@ import { contains, inverse, transformPoint, transformRect } from '../../plugin-h
 import type { ParagraphsResult, StyledText, TextStyle } from '../../../engine/text/types';
 import type { Paragraph } from '../../../engine/text/paragraphs';
 import { hasSimulatedItalic } from '../../../engine/text/style';
+import { growthAnchor, growthBox, type GrowthFrame } from '../../../engine/text/growth-frame';
+import { fallbackFamily, familyKey } from '../../../engine/text/font-names';
 import type { FontEntry } from '../../../shared/ipc';
+import {
+  barStillFits,
+  placeBar,
+  toScreen,
+  uprightPosition,
+  viewTurn,
+  type BarPlace,
+  type BarScene,
+  type Box,
+  type Size,
+  type ViewTurn,
+} from './bar-placement';
+import { plainMessage } from './messages';
 import './text.css';
 
 const PROVIDER = 'edit-text.paragraphs';
@@ -28,6 +46,21 @@ type Session = {
   pageId: number;
   paragraph?: Paragraph;
   box?: { bbox: Rect; autoWidth: boolean };
+  /**
+   * For a new box: from the space the text of its page is laid out in to the page as shown. On most pages
+   * that is the page itself; a landscape page stored on its side is laid out turned (engine/text/basis.ts).
+   */
+  toPage?: Matrix;
+  /** Room for a paragraph that grows along its line instead of wrapping (see engine/text/growth.ts). */
+  grow?: GrowthFrame;
+  /**
+   * The fonts the typed text will be written in, where they are not the fonts of the page: by the font a
+   * piece has now, the fonts the edit box shows it in instead. Asked from the engine while typing, so the
+   * box shows what Apply will write.
+   */
+  swap?: Record<string, string>;
+  /** Notices already shown for this box, so Apply does not repeat them. */
+  told?: Set<string>;
   width?: number;
   offset?: Point;
   revision: number;
@@ -76,8 +109,9 @@ const familyOf = (name: string) => {
  * little too wide is tightened between its words (or letters, when it has no spaces); a line that is far too
  * wide is left to wrap. Applies only to the page's own lines: typed text wraps as usual.
  */
-function fitOriginalLines(editor: HTMLElement) {
-  const available = editor.clientWidth;
+function fitOriginalLines(editor: HTMLElement, room?: number) {
+  // A line that grows along its line is as wide as its text: what counts for it is the room it may fill.
+  const available = room ?? editor.clientWidth;
   if (!available) return;
   for (const line of Array.from(editor.children) as HTMLElement[]) {
     line.style.wordSpacing = '';
@@ -97,6 +131,116 @@ function fitOriginalLines(editor: HTMLElement) {
     else if (!/[\u0590-\u08ff\ufb1d-\ufefc]/.test(text))
       line.style.letterSpacing = `${-excess / Math.max(1, [...text].length - 1)}px`;
   }
+}
+/** The families of the fonts on this computer, by their one spelling (see familyKey). */
+const systemFamilies = new Map<string, string>();
+/**
+ * The fonts the edit box tries for a piece of text, in order: the font taken from the document, the same
+ * family on this computer, then the fonts that come with the application (the one the engine would
+ * substitute, and the Arabic one). The browser takes the first that has the letter, as the engine does when
+ * the text is applied.
+ */
+function fontStack(face: string | undefined, family: string | undefined): string {
+  const names = [
+    face,
+    // the name the computer has for this family ("Noto Sans" for the document's "NotoSans")
+    (family && systemFamilies.get(familyKey(family))) || family,
+    `Garnet ${fallbackFamily(family ?? '', '')}`,
+    'Garnet Noto Naskh Arabic',
+  ].filter((name): name is string => Boolean(name));
+  return (
+    [...new Set(names)].map((name) => `"${name.replace(/["\\]/g, '')}"`).join(', ') + ', sans-serif'
+  );
+}
+/**
+ * Waits until the window has the fonts an edit box is going to show its text in.
+ *
+ * The fonts that come with the application are fetched the first time a text needs them. Until one has
+ * arrived the window lays the text out in another font, with other widths. On a computer that does not have
+ * the fonts of the document (few have Carlito) the first edit box was therefore drawn twice: once with its
+ * lines wrapped and the box much taller, and a moment later as on the page. The caret was put where the
+ * paragraph had been clicked in the first drawing (the end of the first line, not the word that was clicked),
+ * and Apply and Cancel got their place from the taller box and kept it. So the box opens once its fonts are
+ * there. A font that has not come after three seconds is not waited for any longer.
+ */
+async function fontsAtHand(
+  wanted: { stack: string; bold?: boolean; italic?: boolean }[],
+  text: string,
+): Promise<void> {
+  const fonts = [
+    ...new Set(
+      wanted.map(
+        ({ stack, bold, italic }) => `${italic ? 'italic ' : ''}${bold ? 700 : 400} 16px ${stack}`,
+      ),
+    ),
+  ];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    // a font that cannot be read is not an obstacle: the window shows the next one of the list
+    Promise.all(fonts.map((font) => document.fonts.load(font, text || 'a').catch(() => undefined))),
+    new Promise<void>((done) => {
+      timer = setTimeout(done, 3000);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+/** True while the edit box of a session grows along its line: it has room to, and no width was set by hand. */
+const growsAlongLine = (s: Session) =>
+  Boolean(s.grow) && s.width === undefined && !(s.box && !s.box.autoWidth);
+/**
+ * Where the edit box sits, in unrotated layout space (points). A box that grows along its line hangs on the
+ * point of the text that must not move: its start, its end, or its middle. `maxWidth` is the room it may
+ * fill before it wraps; a box with a fixed width has `width` instead.
+ */
+function frameGeometry(s: Session, page: EditPage) {
+  const m = s.paragraph?.layoutToPage ?? s.toPage ?? page.pageToView;
+  const b = s.paragraph ? s.paragraph.layoutBBox : transformRect(inverse(m), s.box!.bbox);
+  if (growsAlongLine(s)) {
+    const anchor = growthAnchor(s.alignment, s.paragraph?.direction ?? 'ltr');
+    const box = growthBox(s.grow!, anchor);
+    return { b, m, anchor, at: [box.at, b[1]] as Point, maxWidth: box.width, width: undefined };
+  }
+  return {
+    b,
+    m,
+    anchor: 'left' as const,
+    at: [b[0], b[1]] as Point,
+    maxWidth: undefined,
+    width: s.width ?? b[2] - b[0],
+  };
+}
+/**
+ * Boxes measured in the window, in the directions of the screen from the top left corner of the page overlay
+ * as it is seen: the space the bar is placed in (see bar-placement.ts). When the view is turned (View >
+ * Rotate view) the overlay turns with the page, and these are not its own coordinates.
+ */
+function screenBoxes(layer: HTMLElement) {
+  const r = layer.getBoundingClientRect();
+  return (rect: { left: number; top: number; right: number; bottom: number }): Box => ({
+    left: rect.left - r.left,
+    top: rect.top - r.top,
+    right: rect.right - r.left,
+    bottom: rect.bottom - r.top,
+  });
+}
+/**
+ * The strip above the page that holds the tools of the mode and the zoom. Apply and Cancel are docked in
+ * its middle when the text of the page fills the window and no place on the sheet is free of text.
+ */
+const dockHost = () => {
+  const strip = document.querySelector<HTMLElement>('.context-toolbar');
+  return strip && strip.offsetParent !== null ? strip : null;
+};
+/** How the edit box showed a growing line when it was applied: on one line, or wrapped at its room. */
+function shownLines(id: string): 'one-line' | 'wrapped' | undefined {
+  const editor = [...document.querySelectorAll<HTMLDivElement>('[data-text-session]')]
+    .find((el) => el.dataset.textSession === id)
+    ?.querySelector<HTMLDivElement>('[data-testid="text-editor"]');
+  // several blocks: the text has line breaks of its own, and the engine keeps those
+  if (!editor || editor.children.length > 1) return undefined;
+  const line = parseFloat(getComputedStyle(editor).lineHeight);
+  if (!(line > 0)) return undefined;
+  return editor.offsetHeight <= line * 1.5 ? 'one-line' : 'wrapped';
 }
 export default definePlugin({
   id: 'edit-text',
@@ -162,10 +306,16 @@ export default definePlugin({
     };
     let fontList: Promise<FontEntry[]> | undefined;
     const fontEntries = () =>
-      (fontList ??= window.garnet.fonts.list().catch((error) => {
-        fontList = undefined;
-        throw error;
-      }));
+      (fontList ??= window.garnet.fonts
+        .list()
+        .then((entries) => {
+          for (const entry of entries) systemFamilies.set(familyKey(entry.family), entry.family);
+          return entries;
+        })
+        .catch((error) => {
+          fontList = undefined;
+          throw error;
+        }));
     const registerNeeded = async (docId: string, text: string, styles: TextStyle[]) => {
       const entries = await fontEntries();
       const requests = styles.map((style) => ({
@@ -197,7 +347,8 @@ export default definePlugin({
       ].map((k) => ({ bold: k[0] === '1', italic: k[2] === '1' }));
       const selected: FontEntry[] = [];
       for (const family of unique(families)) {
-        const same = entries.filter((e) => e.family.toLowerCase() === family.toLowerCase());
+        // "NotoSans" in the document is "Noto Sans" on the computer: compare without spaces and hyphens
+        const same = entries.filter((e) => familyKey(e.family) === familyKey(family));
         for (const variant of variants) {
           const exact = same.find(
             (e) =>
@@ -256,9 +407,9 @@ export default definePlugin({
             document.fonts.add(ff);
             faces[face.fontKey] = family;
           } catch {
-            ctx.ui.toast(
-              'The PDF font cannot be displayed here. The editor is using a browser fallback font.',
-            );
+            // This font of the document cannot be shown in the window (many are cut down to the letters
+            // the page uses). The edit box takes the same family from this computer or from the fonts that
+            // come with the application: see fontStack.
           }
         }
         const base = p.dominantStyle;
@@ -271,11 +422,34 @@ export default definePlugin({
           italic: base.italic,
           charSpacing: base.charSpacing,
         };
+        // The fonts the box shows this paragraph in (the same lists as EditorOverlay gives its lines and
+        // the pieces of a line): the box is not opened before the window has them. See fontsAtHand.
+        const known = (await getParagraphs(page)).fonts;
+        await fontsAtHand(
+          [
+            { stack: fontStack(faces[style.fontKey || ''], style.family), ...style },
+            ...p.lines
+              .flatMap((line) => line.runs || [])
+              .map((run) => {
+                const info = known.find((f) => f.key === run.fontKey);
+                return {
+                  stack: fontStack(
+                    faces[run.fontKey],
+                    familyOf(info?.baseName || style.family || 'Liberation Sans'),
+                  ),
+                  bold: info?.bold,
+                  italic: info?.italic || hasSimulatedItalic(run),
+                };
+              }),
+          ],
+          p.text,
+        );
         sessions.set(id, {
           docId: page.docId,
           pageId: page.pageId,
           paragraph: p,
           revision: (await getParagraphs(page)).revision,
+          grow: preview.grow,
           point: pt,
           preview: image,
           faces,
@@ -290,11 +464,11 @@ export default definePlugin({
             : undefined,
         });
         notify();
-        if (preview.notices.length) ctx.ui.toast(preview.notices.join(' '));
+        // Which font new text gets is told when the text is applied, if it is another one at all.
         if (p.invisible)
           ctx.ui.toast('This changes searchable text only. The scan stays unchanged.');
       } catch (e) {
-        ctx.ui.toast(`Cannot open text editor: ${String(e)}`);
+        ctx.ui.toast(`Cannot open text editor: ${plainMessage(e)}`);
       }
     };
     const create = (page: EditPage, box: { bbox: Rect; autoWidth: boolean }) => {
@@ -309,10 +483,24 @@ export default definePlugin({
           charSpacing: 0,
           family: 'Liberation Sans',
         };
+        // A box made with a click grows along its line, as far as the page has room for it.
+        let grow: GrowthFrame | undefined;
+        if (box.autoWidth)
+          grow = await ctx.engine
+            .call('text.room', {
+              docId: page.docId,
+              pageId: page.pageId,
+              bbox: box.bbox,
+              size: style.size,
+            })
+            .catch(() => undefined);
+        await fontsAtHand([{ stack: fontStack(undefined, style.family) }], '');
         sessions.set(id, {
           docId: page.docId,
           pageId: page.pageId,
           box,
+          toPage: data.layoutToPage,
+          grow,
           revision: data.revision,
           faces: {},
           text: '',
@@ -325,10 +513,110 @@ export default definePlugin({
         notify();
       });
     };
-    const commit = async (id: string, forced = false) => {
+    /** What the edit box sends to the engine for a box: to apply it, or to ask which fonts it will get. */
+    const requestFor = async (id: string, session: Session) => {
+      const original = session.paragraph;
+      const styleChanged =
+        !original ||
+        session.style.fontKey !== original.dominantStyle.fontKey ||
+        session.style.family !== original.dominantStyle.family ||
+        session.style.size !== original.dominantStyle.size ||
+        session.style.bold !== original.dominantStyle.bold ||
+        session.style.italic !== original.dominantStyle.italic ||
+        session.style.charSpacing !== original.dominantStyle.charSpacing ||
+        session.style.color.some((c, i) => Math.abs(c - original.dominantStyle.color[i]) > 1e-5);
+      const request = {
+        docId: session.docId,
+        pageId: session.pageId,
+        paragraphId: session.paragraph?.id,
+        expectedRevision: session.revision,
+        spans: collectSpans(id, session.text),
+        style: styleChanged ? session.style : undefined,
+        width:
+          session.width ??
+          (session.box && !session.box.autoWidth
+            ? session.box.bbox[2] - session.box.bbox[0]
+            : undefined),
+        alignment:
+          !original || session.alignment !== original.alignment ? session.alignment : undefined,
+        leading: !original || session.leading !== original.leading ? session.leading : undefined,
+        box: session.box,
+        shown: growsAlongLine(session) ? shownLines(id) : undefined,
+      };
+      await registerNeeded(session.docId, session.text, [
+        session.style,
+        ...request.spans.map((span) => ({ ...session.style, ...span.style })),
+      ]);
+      return request;
+    };
+    /**
+     * A moment after the last key: ask the engine which fonts the text will be written in, and show the
+     * paragraph in them. The fonts of the page stay while a change can be written in them. When it cannot
+     * (a letter the document's part of the font does not hold), the whole paragraph is set in the font from
+     * the computer or from the application, and the edit box now shows that before Apply, not after.
+     */
+    let planTimer: ReturnType<typeof setTimeout> | undefined;
+    let planCount = 0;
+    const planFonts = (id: string) => {
+      clearTimeout(planTimer);
+      planTimer = setTimeout(async () => {
+        const session = sessions.get(id);
+        if (!session || !session.editing || !session.dirty || !session.text.trim()) return;
+        const turn = ++planCount;
+        try {
+          const plan = await ctx.engine.call('text.fonts', await requestFor(id, session));
+          if (turn !== planCount || sessions.get(id) !== session || !session.editing) return;
+          const stacks: Record<string, string[]> = {};
+          for (const font of plan.fonts)
+            if (font.source !== 'original')
+              (stacks[font.fontKey] ??= []).push(
+                font.source === 'bundled' ? `Garnet ${font.family}` : font.family,
+              );
+          const swap = plan.kept
+            ? undefined
+            : Object.fromEntries(
+                Object.entries(stacks).map(([fontKey, names]) => [
+                  fontKey,
+                  [...new Set([...names, 'Garnet Noto Naskh Arabic'])]
+                    .map((name) => `"${name.replace(/["\\]/g, '')}"`)
+                    .join(', ') + ', sans-serif',
+                ]),
+              );
+          const news = plan.notices.filter((notice) => !session.told?.has(notice));
+          if (news.length) {
+            session.told = new Set([...(session.told ?? []), ...news]);
+            ctx.ui.toast(news.join(' '));
+          }
+          if (JSON.stringify(swap) === JSON.stringify(session.swap)) return;
+          if (swap) {
+            // The box changes to these fonts once the window has them, not before: in between it would
+            // show the text in yet another font, with other widths (see fontsAtHand).
+            const known = cache.get(id)?.fonts ?? [];
+            await fontsAtHand(
+              Object.entries(swap).map(([fontKey, stack]) => {
+                const info = known.find((f) => f.key === fontKey);
+                return {
+                  stack,
+                  bold: info?.bold ?? session.style.bold,
+                  italic: info?.italic ?? session.style.italic,
+                };
+              }),
+              session.text,
+            );
+            if (turn !== planCount || sessions.get(id) !== session || !session.editing) return;
+          }
+          setSession(id, { swap });
+        } catch {
+          // the box goes on showing the fonts of the page; Apply says what went wrong, if anything
+        }
+      }, 250);
+    };
+    const commit = async (id: string) => {
       const session = sessions.get(id);
       if (!session) return;
-      if (!session.dirty && !session.box && !forced) {
+      // Nothing was typed and nothing was restyled: Apply, Ctrl+Enter and a click outside all just close
+      // the box. Applying an untouched paragraph used to write it again, sometimes in another font.
+      if (!session.dirty && !session.box) {
         close(id);
         return;
       }
@@ -343,7 +631,7 @@ export default definePlugin({
             close(id);
             clearCache(session.docId);
           } catch (e) {
-            ctx.ui.toast(`Text was not changed: ${String(e)}`);
+            ctx.ui.toast(`Text was not changed: ${plainMessage(e)}`);
           }
         } else close(id);
         return;
@@ -351,47 +639,19 @@ export default definePlugin({
       session.editing = false;
       notify();
       try {
-        const original = session.paragraph;
-        const styleChanged =
-          !original ||
-          session.style.fontKey !== original.dominantStyle.fontKey ||
-          session.style.family !== original.dominantStyle.family ||
-          session.style.size !== original.dominantStyle.size ||
-          session.style.bold !== original.dominantStyle.bold ||
-          session.style.italic !== original.dominantStyle.italic ||
-          session.style.charSpacing !== original.dominantStyle.charSpacing ||
-          session.style.color.some((c, i) => Math.abs(c - original.dominantStyle.color[i]) > 1e-5);
-        const request = {
-          docId: session.docId,
-          pageId: session.pageId,
-          paragraphId: session.paragraph?.id,
-          expectedRevision: session.revision,
-          spans: collectSpans(id, session.text),
-          style: styleChanged ? session.style : undefined,
-          width:
-            session.width ??
-            (session.box && !session.box.autoWidth
-              ? session.box.bbox[2] - session.box.bbox[0]
-              : undefined),
-          alignment:
-            !original || session.alignment !== original.alignment ? session.alignment : undefined,
-          leading: !original || session.leading !== original.leading ? session.leading : undefined,
-          box: session.box,
-        };
-        await registerNeeded(session.docId, session.text, [
-          session.style,
-          ...request.spans.map((span) => ({ ...session.style, ...span.style })),
-        ]);
+        const request = await requestFor(id, session);
         const result = await ctx.engine.call('text.commit', request);
         close(id);
         clearCache(session.docId);
-        if (result.notices.length) ctx.ui.toast(result.notices.join(' '));
-        if (result.overlap) ctx.ui.toast('Text may overlap content below it.');
+        // One message: the engine's notices already say when the text reaches into what is below it. What
+        // was said while typing (a font that is not on the computer) is not said again.
+        const news = result.notices.filter((notice) => !session.told?.has(notice));
+        if (news.length) ctx.ui.toast(news.join(' '));
         if (result.paragraphId) ctx.selection.set([]);
       } catch (e) {
         session.editing = true;
         notify();
-        ctx.ui.toast(`Text was not changed: ${String(e)}`);
+        ctx.ui.toast(`Text was not changed: ${plainMessage(e)}`);
       }
     };
     const setSession = (id: string, patch: Partial<Session>) => {
@@ -415,11 +675,49 @@ export default definePlugin({
       const id = key(page),
         s = sessions.get(id),
         root = useRef<HTMLDivElement>(null),
+        frame = useRef<HTMLDivElement>(null),
+        bar = useRef<HTMLDivElement>(null),
         editor = useRef<HTMLDivElement>(null);
       const [scale, setScale] = useState(1);
+      // Where the Apply bar is, and what it was placed for: it stays put until the box grows into it, it
+      // leaves the view, or the box itself is somewhere else (see bar-placement.ts). `left` and `top` are its
+      // place in the overlay, turned back by `turn` when the view is turned, so that it stands upright.
+      const [barAt, setBarAt] = useState<
+        (BarPlace & { left: number; top: number; turn: ViewTurn }) | null
+      >(null);
+      const placed = useRef<{ place: BarPlace; key: string; offset: Point } | null>(null);
+      // where the bar is docked while no place on the sheet is free: an element of ours in the toolbar
+      const [dock, setDock] = useState<HTMLElement | null>(null);
+      // (only while a paragraph is open: the place of the last bar is kept after its box has closed)
+      const docked = Boolean(s) && barAt?.slot === 'docked';
+      useLayoutEffect(() => {
+        const strip = docked ? dockHost() : null;
+        if (!strip) return;
+        const holder = document.createElement('div');
+        holder.className = 'text-edit-dock';
+        holder.dataset.testid = 'text-edit-dock';
+        // between the tools of the mode and the view controls: the strip spreads its children apart
+        strip.insertBefore(holder, strip.children.length > 1 ? strip.lastElementChild : null);
+        setDock(holder);
+        return () => {
+          setDock(null);
+          holder.remove();
+        };
+      }, [docked]);
+      // the session whose caret still has to be put where the paragraph was clicked
+      const caretFor = useRef<string | null>(null);
+      // Size of the bar in its two shapes: buttons side by side, or an upright strip for a narrow margin.
+      // Each is measured when the bar is shown that way; until then a close guess.
+      const barSizes = useRef<{ row: Size; column: Size }>({
+        row: { width: 172, height: 36 },
+        column: { width: 36, height: 100 },
+      });
       const display = transformRect(page.pageToView, [0, 0, page.width, page.height]);
       const displayWidth = display[2] - display[0],
         displayHeight = display[3] - display[1];
+      const geometry = s && frameGeometry(s, page);
+      // room of a growing line in screen pixels: what its lines are fitted to
+      const room = geometry?.maxWidth === undefined ? undefined : geometry.maxWidth * scale;
       useLayoutEffect(() => {
         const parent = root.current?.parentElement;
         if (!parent) return;
@@ -431,19 +729,53 @@ export default definePlugin({
       }, [displayWidth, s?.editing]);
       useEffect(() => {
         if (!s?.editing || !editor.current) return;
-        if (editor.current.dataset.session === `${s.paragraph?.id || 'new'}:${s.revision}`) {
+        const sessionKey = `${s.paragraph?.id || 'new'}:${s.revision}`;
+        // The caret goes where the paragraph was clicked. Not before the box is drawn at the size it has on
+        // screen: the first box after Edit mode starts is drawn once at another scale, and the caret then
+        // went to the start of the paragraph.
+        const placeCaret = () => {
+          const layer = root.current;
+          if (!layer || !s.point || caretFor.current !== sessionKey) return;
+          if (Math.abs(layer.offsetWidth / displayWidth - scale) > scale * 0.001) return;
+          caretFor.current = null;
+          const point = s.point;
+          requestAnimationFrame(() => {
+            const v = transformPoint(page.pageToView, point);
+            const r = layer.getBoundingClientRect();
+            const range = document.caretRangeFromPoint(r.left + v[0] * scale, r.top + v[1] * scale);
+            if (range && editor.current?.contains(range.startContainer)) {
+              const sel = window.getSelection();
+              sel?.removeAllRanges();
+              sel?.addRange(range);
+            }
+          });
+        };
+        if (editor.current.dataset.session === sessionKey) {
           editor.current.querySelectorAll<HTMLElement>('span[data-size]').forEach((span) => {
             span.style.fontSize = `${Number(span.dataset.size) * scale}px`;
           });
-          fitOriginalLines(editor.current);
+          editor.current.querySelectorAll<HTMLElement>('span[data-rise]').forEach((span) => {
+            span.style.verticalAlign = `${Number(span.dataset.rise) * scale}px`;
+          });
+          // the fonts the text will be written in, when they are not the fonts of the page
+          editor.current.querySelectorAll<HTMLElement>('span[data-font-key]').forEach((span) => {
+            const fontKey = span.dataset.fontKey || '';
+            span.style.fontFamily =
+              s.swap?.[fontKey] ?? fontStack(s.faces[fontKey], span.dataset.family);
+          });
+          fitOriginalLines(editor.current, room);
+          placeCaret();
           return;
         }
-        editor.current.dataset.session = `${s.paragraph?.id || 'new'}:${s.revision}`;
+        editor.current.dataset.session = sessionKey;
+        caretFor.current = s.point ? sessionKey : null;
         editor.current.replaceChildren();
         for (const line of s.paragraph?.lines || [{ text: '', runs: [] }]) {
           const div = document.createElement('div');
           const text = line.text || '';
           const runs = line.runs || [];
+          // the marks beside words (a citation, a footnote number): how far they stand above the line
+          const rises = 'rises' in line ? line.rises : undefined;
           const seen = new Set<string>();
           const parts = runs.map((run) => {
             if (run.actualTextSpan) {
@@ -452,19 +784,42 @@ export default definePlugin({
             }
             return run.actualText ?? run.text;
           });
-          if (runs.length > 1 && parts.join('') === text) {
+          // Where each run's text stands in the text of the line. What the line has between two runs (the
+          // space a distance was read as) goes with the run before it.
+          const pieces: (string | undefined)[] = [];
+          let cursor = 0,
+            last = -1;
+          for (const [i, part] of parts.entries()) {
+            if (!part) continue;
+            const at = text.indexOf(part, cursor);
+            if (at < 0 || (last < 0 && at > 0)) {
+              last = -2;
+              break;
+            }
+            if (last >= 0) pieces[last] += text.slice(cursor, at);
+            pieces[i] = part;
+            cursor = at + part.length;
+            last = i;
+          }
+          if (last >= 0) pieces[last] += text.slice(cursor);
+          if (runs.length > 1 && last >= 0) {
             runs.forEach((run, i) => {
-              if (!parts[i]) return;
+              if (!pieces[i]) return;
               const span = document.createElement('span');
-              span.textContent = parts[i];
+              span.textContent = pieces[i]!;
               span.dataset.fontKey = run.fontKey;
               // sizes as drawn on the page (TextRun.userSize), not the raw operator numbers
               span.dataset.size = String(run.userSize);
               span.dataset.color = rgbToHex(run.fill || s.style.color);
               span.dataset.charSpacing = String(run.charSpacing * run.userScale[0]);
+              const rise = rises?.[run.id];
+              if (rise) {
+                span.dataset.rise = String(rise);
+                span.style.verticalAlign = `${rise * scale}px`;
+              }
               const info = cache.get(id)?.fonts.find((f) => f.key === run.fontKey);
               span.dataset.family = familyOf(info?.baseName || s.style.family || 'Liberation Sans');
-              span.style.fontFamily = s.faces[run.fontKey] || span.dataset.family;
+              span.style.fontFamily = fontStack(s.faces[run.fontKey], span.dataset.family);
               span.style.fontSize = `${run.userSize * scale}px`;
               span.style.color = span.dataset.color;
               span.style.fontWeight = info?.bold ? '700' : '400';
@@ -474,25 +829,14 @@ export default definePlugin({
           } else div.textContent = text || '\u200b';
           editor.current.append(div);
         }
-        fitOriginalLines(editor.current);
+        fitOriginalLines(editor.current, room);
         // an embedded font may finish loading a moment later and change the widths
         const fitted = editor.current;
-        void document.fonts.ready.then(() => fitOriginalLines(fitted));
-        editor.current.focus();
-        if (s.point) {
-          requestAnimationFrame(() => {
-            const v = transformPoint(page.pageToView, s.point!);
-            const r = root.current?.getBoundingClientRect();
-            const range =
-              r && document.caretRangeFromPoint(r.left + v[0] * scale, r.top + v[1] * scale);
-            if (range && editor.current?.contains(range.startContainer)) {
-              const sel = window.getSelection();
-              sel?.removeAllRanges();
-              sel?.addRange(range);
-            }
-          });
-        }
-      }, [s?.paragraph?.id, s?.revision, s?.editing, page, s, scale]);
+        void document.fonts.ready.then(() => fitOriginalLines(fitted, room));
+        // the paragraph was clicked, so it is in view: no scrolling
+        editor.current.focus({ preventScroll: true });
+        placeCaret();
+      }, [s?.paragraph?.id, s?.revision, s?.editing, page, s, scale, room, displayWidth, s?.swap]);
       useEffect(() => {
         if (!s?.editing) return;
         const saveSelection = () => {
@@ -508,7 +852,8 @@ export default definePlugin({
         document.addEventListener('selectionchange', saveSelection);
         const outside = (event: PointerEvent) => {
           const target = event.target as Node;
-          if (root.current?.contains(target)) return;
+          // the bar counts as part of the box wherever it is: on the page or docked in the toolbar
+          if (root.current?.contains(target) || bar.current?.contains(target)) return;
           if (
             target instanceof Element &&
             target.closest('.text-inspector, [aria-label="Inspector"]')
@@ -526,18 +871,150 @@ export default definePlugin({
           document.removeEventListener('selectionchange', saveSelection);
         };
       }, [id, s?.editing]);
-      if (!s) return null;
-      const b = s.paragraph ? s.paragraph.layoutBBox : transformRect(page.viewToPage, s.box!.bbox);
-      const m = s.paragraph?.layoutToPage ?? page.pageToView;
-      const origin = m ? transformPoint(m, [b[0], b[1]]) : [b[0], b[1]];
-      const baseStyle: CSSProperties = {
+      const anchorKey = geometry
+        ? `${geometry.at[0]}:${geometry.at[1]}:${geometry.width ?? 'grows'}`
+        : '';
+      const placeBarNow = useCallback(() => {
+        const session = sessions.get(id);
+        const layer = root.current,
+          box = frame.current,
+          el = bar.current,
+          text = editor.current;
+        if (!session || !layer || !box || !el || !text || moving?.id === id) return;
+        // not before the edit box holds its text: an empty box is in another place than a filled one
+        if (text.dataset.session !== `${session.paragraph?.id || 'new'}:${session.revision}`)
+          return;
+        // Everything is measured in the directions of the screen (see screenBoxes): when the view is turned,
+        // the bar is placed as it will be seen, and stands upright.
+        const screen = screenBoxes(layer);
+        const turn = viewTurn(page.viewRotation || 0);
+        const overlay: Size = { width: layer.offsetWidth, height: layer.offsetHeight };
+        const ratio = layer.offsetWidth / displayWidth;
+        let visible: Box = toScreen(
+          { left: 0, top: 0, right: overlay.width, bottom: overlay.height },
+          turn,
+          overlay,
+        );
+        const blocked: Box[] = [];
+        const viewer = layer.closest<HTMLElement>('[data-testid="viewer"]');
+        if (viewer) {
+          const r = viewer.getBoundingClientRect();
+          const inner = screen({
+            left: r.left + viewer.clientLeft,
+            top: r.top + viewer.clientTop,
+            right: r.left + viewer.clientLeft + viewer.clientWidth,
+            bottom: r.top + viewer.clientTop + viewer.clientHeight,
+          });
+          visible = {
+            left: inner.left + 4,
+            top: inner.top + 4,
+            right: inner.right - 4,
+            bottom: inner.bottom - 4,
+          };
+          // the other pages on screen: the bar never lies on a neighbouring page
+          const own = layer.closest('.page-placeholder');
+          viewer.querySelectorAll('.page-placeholder').forEach((other) => {
+            if (other !== own) blocked.push(screen(other.getBoundingClientRect()));
+          });
+        }
+        // every other paragraph of this page, with a little air around it
+        for (const p of cache.get(id)?.paragraphs || []) {
+          if (p.id === session.paragraph?.id) continue;
+          blocked.push(
+            toScreen(
+              {
+                left: p.bbox[0] * ratio - 2,
+                top: p.bbox[1] * ratio - 2,
+                right: p.bbox[2] * ratio + 2,
+                bottom: p.bbox[3] * ratio + 2,
+              },
+              turn,
+              overlay,
+            ),
+          );
+        }
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        // (a docked bar has the size of the toolbar, not the size it would have on the page)
+        const measured = { width: el.offsetWidth, height: el.offsetHeight };
+        if (el.dataset.slot !== 'docked') {
+          if (el.dataset.layout === 'column') barSizes.current.column = measured;
+          else barSizes.current.row = measured;
+        }
+        const scene: BarScene = {
+          frame: screen(box.getBoundingClientRect()),
+          row: barSizes.current.row,
+          // a notice under the buttons needs the wide shape
+          column: session.notice ? undefined : barSizes.current.column,
+          visible,
+          blocked,
+          ownText: Array.from(range.getClientRects(), screen).filter(
+            (line) => line.right - line.left > 0.5,
+          ),
+          rtl: session.paragraph?.direction === 'rtl',
+          dock: Boolean(dockHost()),
+        };
+        const placedFor = `${session.paragraph?.id || 'new'}:${session.revision}:${ratio}:${turn}:${anchorKey}`;
+        const before = placed.current;
+        if (before && before.key === placedFor && barStillFits(scene, before.place)) return;
+        const place = placeBar(scene);
+        placed.current = { place, key: placedFor, offset: session.offset || [0, 0] };
+        // its place in the overlay, before it is turned back upright
+        const size = place.column ? barSizes.current.column : barSizes.current.row;
+        const { left, top } = uprightPosition(place, size, turn, overlay);
+        setBarAt((old) =>
+          old &&
+          old.left === left &&
+          old.top === top &&
+          old.turn === turn &&
+          old.slot === place.slot &&
+          old.column === place.column
+            ? old
+            : { ...place, left, top, turn },
+        );
+      }, [id, page.viewRotation, displayWidth, anchorKey]);
+      // After every drawing of the box, and whenever the box, the bar or the view changes size or scrolls.
+      useLayoutEffect(() => {
+        placeBarNow();
+      });
+      useLayoutEffect(() => {
+        if (!s?.editing || !frame.current || !bar.current) return;
+        const observer = new ResizeObserver(placeBarNow);
+        observer.observe(frame.current);
+        observer.observe(bar.current);
+        const viewer = root.current?.closest('[data-testid="viewer"]');
+        viewer?.addEventListener('scroll', placeBarNow, { passive: true });
+        window.addEventListener('resize', placeBarNow);
+        return () => {
+          observer.disconnect();
+          viewer?.removeEventListener('scroll', placeBarNow);
+          window.removeEventListener('resize', placeBarNow);
+        };
+      }, [s?.editing, s?.paragraph?.id, s?.revision, placeBarNow]);
+      if (!s || !geometry) return null;
+      const { b, m } = geometry;
+      const direction = s.paragraph?.direction || 'ltr';
+      const origin = transformPoint(m, geometry.at);
+      // The anchor: a point that turns with the page. The box hangs on it by its start, end or middle.
+      const anchorStyle: CSSProperties = {
         left: (origin[0] + (s.offset?.[0] || 0)) * scale,
         top: (origin[1] + (s.offset?.[1] || 0)) * scale,
-        width: Math.max(25, (s.width ?? b[2] - b[0]) * scale),
-        minHeight: Math.max(18, (b[3] - b[1]) * scale),
-        transform: m ? `matrix(${m[0]},${m[1]},${m[2]},${m[3]},0,0)` : undefined,
+        transform: `matrix(${m[0]},${m[1]},${m[2]},${m[3]},0,0)`,
         transformOrigin: '0 0',
-        fontFamily: s.faces[s.style.fontKey || ''] || s.style.family || 'Arial, sans-serif',
+        justifyContent:
+          geometry.anchor === 'right'
+            ? 'flex-end'
+            : geometry.anchor === 'centre'
+              ? 'center'
+              : 'flex-start',
+      };
+      const baseStyle: CSSProperties = {
+        width: geometry.width === undefined ? undefined : Math.max(25, geometry.width * scale),
+        maxWidth: room === undefined ? undefined : Math.max(25, room),
+        minHeight: Math.max(18, (b[3] - b[1]) * scale),
+        fontFamily:
+          s.swap?.[s.style.fontKey || ''] ??
+          fontStack(s.faces[s.style.fontKey || ''], s.style.family),
         fontSize: s.style.size * scale,
         color: colorOf(s.style),
         fontWeight: s.style.bold ? 700 : 400,
@@ -550,7 +1027,17 @@ export default definePlugin({
             : s.alignment === 'justified'
               ? 'justify'
               : s.alignment,
-        direction: s.paragraph?.direction || 'ltr',
+        direction,
+      };
+      // While the paragraph is dragged by its grip, the bar goes with it; it is placed again afterwards.
+      const dragged = placed.current?.offset || [0, 0];
+      const barStyle: CSSProperties = {
+        left: (barAt?.left ?? 0) + ((s.offset?.[0] || 0) - dragged[0]) * scale,
+        top: (barAt?.top ?? 0) + ((s.offset?.[1] || 0) - dragged[1]) * scale,
+        // upright on a turned view: the overlay turns with the page, the bar turns back (docked in the
+        // toolbar it is out of the page and level anyway)
+        transform: barAt?.turn && barAt.slot !== 'docked' ? `rotate(${-barAt.turn}deg)` : undefined,
+        visibility: barAt ? 'visible' : 'hidden',
       };
       const editorStyle: CSSProperties = s.paragraph?.hangingIndent
         ? {
@@ -559,78 +1046,19 @@ export default definePlugin({
             boxSizing: 'border-box',
           }
         : {};
-      return (
+      // Apply and Cancel: in the layer, upright and clear of every paragraph (see placeBarNow), or docked in
+      // the toolbar above the page when the text fills the window.
+      const barNode = (
         <div
-          ref={root}
-          className="text-edit-layer"
-          data-testid="text-edit-layer"
-          data-text-session={id}
-          onPointerDown={(e) => e.stopPropagation()}
+          ref={bar}
+          className="text-edit-bar"
+          data-testid="text-edit-bar"
+          data-slot={barAt?.slot}
+          data-layout={barAt?.column ? 'column' : 'row'}
+          dir={direction}
+          style={docked ? (dock ? undefined : { visibility: 'hidden' }) : barStyle}
         >
-          {s.preview && s.paragraph && (
-            <img
-              alt=""
-              data-testid="text-scratch-page"
-              className="text-scratch-page"
-              src={s.preview}
-              style={{
-                clipPath: `inset(${Math.max(0, s.paragraph.bbox[1] * scale - 2)}px ${Math.max(0, (displayWidth - s.paragraph.bbox[2]) * scale - 2)}px ${Math.max(0, (displayHeight - s.paragraph.bbox[3]) * scale - 2)}px ${Math.max(0, s.paragraph.bbox[0] * scale - 2)}px)`,
-              }}
-            />
-          )}
-          <div className="text-edit-frame" style={baseStyle}>
-            <div
-              ref={editor}
-              className="text-editor"
-              data-text-scale={scale}
-              style={editorStyle}
-              data-testid="text-editor"
-              role="textbox"
-              aria-label="Edit paragraph text"
-              aria-multiline="true"
-              contentEditable
-              suppressContentEditableWarning
-              spellCheck={false}
-              dir={s.paragraph?.direction || 'ltr'}
-              onPointerDown={(e) => e.stopPropagation()}
-              onInput={(e) => {
-                s.text = (e.currentTarget as HTMLDivElement).innerText.replace(/\u200b/g, '');
-                s.dirty = true;
-              }}
-              onCompositionStart={() => {
-                composing = true;
-              }}
-              onCompositionEnd={(e) => {
-                composing = false;
-                s.text = (e.currentTarget as HTMLDivElement).innerText.replace(/\u200b/g, '');
-                s.dirty = true;
-                if (pendingCommit === id) {
-                  pendingCommit = undefined;
-                  queueMicrotask(() => void commit(id));
-                }
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Escape' && !composing) {
-                  e.preventDefault();
-                  close(id);
-                } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !composing) {
-                  e.preventDefault();
-                  s.text = e.currentTarget.innerText.replace(/\u200b/g, '');
-                  s.dirty = true;
-                  void commit(id, true);
-                }
-              }}
-            />
-            {s.notice && (
-              <div className="text-edit-notice" role="status">
-                {s.notice}
-              </div>
-            )}
-            <div className="text-edit-actions">
-              <Button onClick={() => void commit(id, true)}>Apply</Button>
-              <Button onClick={() => close(id)}>Cancel</Button>
-            </div>
+          <div className="text-edit-actions">
             <div
               className="text-move-grip"
               role="button"
@@ -697,40 +1125,140 @@ export default definePlugin({
                   })
                   .catch((error) => {
                     setSession(id, { offset: undefined });
-                    ctx.ui.toast(`Text was not moved: ${String(error)}`);
+                    ctx.ui.toast(`Text was not moved: ${plainMessage(error)}`);
                   });
               }}
             >
               <GripHorizontal size={14} />
             </div>
-            <div
-              className="text-width-grip"
-              role="button"
-              aria-label="Resize text width"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                resizing = { id, start: e.clientX, width: s.width ?? b[2] - b[0], scale };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => {
-                if (resizing?.id === id) {
-                  const width = Math.max(
-                    20,
-                    resizing.width + (e.clientX - resizing.start) / resizing.scale,
-                  );
-                  setSession(id, {
-                    width,
-                    dirty: true,
-                    ...(s.box ? { box: { ...s.box, autoWidth: false } } : {}),
-                  });
-                }
-              }}
-              onPointerUp={(e) => {
-                resizing = undefined;
-                e.stopPropagation();
+            <Button
+              aria-label="Apply"
+              title="Apply (Ctrl+Enter)"
+              // up in the toolbar it is the button that counts there
+              className={docked ? 'primary' : ''}
+              onClick={() => void commit(id)}
+            >
+              <Check size={14} />
+              <span className="text-edit-label">Apply</span>
+            </Button>
+            <Button aria-label="Cancel" title="Cancel (Esc)" onClick={() => close(id)}>
+              <X size={14} />
+              <span className="text-edit-label">Cancel</span>
+            </Button>
+          </div>
+          {s.notice && (
+            <div className="text-edit-notice" role="status">
+              {s.notice}
+            </div>
+          )}
+        </div>
+      );
+      return (
+        <div
+          ref={root}
+          className="text-edit-layer"
+          data-testid="text-edit-layer"
+          data-text-session={id}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {s.preview && s.paragraph && (
+            <img
+              alt=""
+              data-testid="text-scratch-page"
+              className="text-scratch-page"
+              src={s.preview}
+              style={{
+                clipPath: `inset(${Math.max(0, s.paragraph.bbox[1] * scale - 2)}px ${Math.max(0, (displayWidth - s.paragraph.bbox[2]) * scale - 2)}px ${Math.max(0, (displayHeight - s.paragraph.bbox[3]) * scale - 2)}px ${Math.max(0, s.paragraph.bbox[0] * scale - 2)}px)`,
               }}
             />
+          )}
+          <div className="text-edit-anchor" style={anchorStyle}>
+            <div
+              ref={frame}
+              className="text-edit-frame"
+              data-testid="text-edit-frame"
+              data-grows={geometry.maxWidth !== undefined}
+              data-anchor={geometry.anchor}
+              style={baseStyle}
+            >
+              <div
+                ref={editor}
+                className="text-editor"
+                data-text-scale={scale}
+                style={editorStyle}
+                data-testid="text-editor"
+                role="textbox"
+                aria-label="Edit paragraph text"
+                aria-multiline="true"
+                contentEditable
+                suppressContentEditableWarning
+                spellCheck
+                dir={s.paragraph?.direction || 'ltr'}
+                onPointerDown={(e) => e.stopPropagation()}
+                onInput={(e) => {
+                  s.text = (e.currentTarget as HTMLDivElement).innerText.replace(/\u200b/g, '');
+                  s.dirty = true;
+                  // the text may have grown into the bar without the box changing size
+                  requestAnimationFrame(placeBarNow);
+                  planFonts(id);
+                }}
+                onCompositionStart={() => {
+                  composing = true;
+                }}
+                onCompositionEnd={(e) => {
+                  composing = false;
+                  s.text = (e.currentTarget as HTMLDivElement).innerText.replace(/\u200b/g, '');
+                  s.dirty = true;
+                  planFonts(id);
+                  if (pendingCommit === id) {
+                    pendingCommit = undefined;
+                    queueMicrotask(() => void commit(id));
+                  }
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape' && !composing) {
+                    e.preventDefault();
+                    close(id);
+                  } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !composing) {
+                    e.preventDefault();
+                    s.text = e.currentTarget.innerText.replace(/\u200b/g, '');
+                    void commit(id);
+                  }
+                }}
+              />
+              <div
+                className="text-width-grip"
+                role="button"
+                aria-label="Resize text width"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  // a box that grows along its line starts from the width it has on screen now
+                  const shown = geometry.width ?? (frame.current?.clientWidth ?? 0) / scale;
+                  resizing = { id, start: e.clientX, width: s.width ?? shown, scale };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  if (resizing?.id === id) {
+                    const width = Math.max(
+                      20,
+                      resizing.width + (e.clientX - resizing.start) / resizing.scale,
+                    );
+                    setSession(id, {
+                      width,
+                      dirty: true,
+                      ...(s.box ? { box: { ...s.box, autoWidth: false } } : {}),
+                    });
+                  }
+                }}
+                onPointerUp={(e) => {
+                  resizing = undefined;
+                  e.stopPropagation();
+                }}
+              />
+            </div>
           </div>
+          {docked && dock ? createPortal(barNode, dock) : barNode}
         </div>
       );
     }
@@ -747,17 +1275,24 @@ export default definePlugin({
     };
     const endBox = (page: EditPage, pt: Point) => {
       if (!drawing || key(drawing.page) !== key(page)) return;
-      const a = drawing.start,
-        b = pt;
+      // The box is made in the space the text of this page is laid out in, so its lines run the way the
+      // text of the page runs (on a landscape page stored on its side that is not along the sheet).
+      const toPage = cache.get(key(page))?.layoutToPage ?? page.pageToView;
+      const toLayout = (point: Point) =>
+        transformPoint(inverse(toPage), transformPoint(page.pageToView, point));
+      const a = toLayout(drawing.start),
+        b = toLayout(pt);
       drawing = undefined;
       const auto = Math.abs(a[0] - b[0]) < 5;
+      const left = auto ? a[0] : Math.min(a[0], b[0]),
+        top = auto ? a[1] : Math.min(a[1], b[1]);
       const rect: Rect = [
-        Math.min(a[0], b[0]),
-        Math.min(a[1], b[1]),
-        auto ? a[0] + 180 : Math.max(a[0] + 20, Math.max(a[0], b[0])),
-        Math.max(a[1] + 20, Math.max(a[1], b[1])),
+        left,
+        top,
+        auto ? left + 180 : Math.max(left + 20, Math.max(a[0], b[0])),
+        Math.max(top + 20, Math.max(a[1], b[1])),
       ];
-      const pageRect = transformRect(page.pageToView, rect);
+      const pageRect = transformRect(toPage, rect);
       create(page, { bbox: pageRect, autoWidth: auto });
       ctx.tools.activate(null);
     };
@@ -805,7 +1340,7 @@ export default definePlugin({
             }
             if (patch.family) {
               span.dataset.family = patch.family;
-              span.style.fontFamily = patch.family;
+              span.style.fontFamily = fontStack(undefined, patch.family);
             }
             if (patch.bold !== undefined) span.style.fontWeight = patch.bold ? '700' : '400';
             if (patch.italic !== undefined)
@@ -833,7 +1368,7 @@ export default definePlugin({
         try {
           await registerNeeded(s.docId, s.text, [{ ...s.style, family }]);
         } catch (e) {
-          ctx.ui.toast(`Cannot load ${family}: ${String(e)}`);
+          ctx.ui.toast(`Cannot load ${family}: ${plainMessage(e)}`);
           return;
         }
         setStyle({ family });
@@ -1057,6 +1592,7 @@ function collectSpans(id: string, fallback: string): StyledText[] {
     if (n.dataset.fontKey) next.fontKey = n.dataset.fontKey;
     if (n.dataset.charSpacing) next.charSpacing = Number(n.dataset.charSpacing);
     if (n.dataset.family) next.family = n.dataset.family;
+    if (n.dataset.rise) next.rise = Number(n.dataset.rise);
     n.childNodes.forEach((c) => visit(c, next));
     if (n !== node && (n.tagName === 'DIV' || n.tagName === 'P') && n.nextSibling)
       out.push({ text: '\n' });
@@ -1087,7 +1623,7 @@ function applySelectionStyle(patch: Partial<TextStyle>, fallbackRange: Range | n
   }
   if (patch.family) {
     span.dataset.family = patch.family;
-    span.style.fontFamily = patch.family;
+    span.style.fontFamily = fontStack(undefined, patch.family);
   }
   try {
     range.surroundContents(span);

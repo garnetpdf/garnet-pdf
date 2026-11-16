@@ -6,6 +6,7 @@ import type { EngineOps, PageId } from '../../../shared/engine-api';
 import type { FileDescriptor } from '../../../shared/ipc';
 import type { PluginContext } from '../../plugin-host/types';
 import { activeTab, useApp, type Tab } from '../../store';
+import { duringPageCommand } from './follow';
 import { selectedInOrder, useOrganize } from './state';
 
 let context: PluginContext | null = null;
@@ -20,8 +21,14 @@ export function pageContext(): PluginContext {
 /** Page operations jump ahead of thumbnail renders (priority 1) and page renders (80-150). */
 const PRIORITY = 200;
 
+/** The message of an error in plain words, without what the program adds in front on the way from the main process. */
 export function friendlyError(error: unknown): string {
-  const text = String(error instanceof Error ? error.message : error).replace(/^(Error:\s*)+/, '');
+  const text = String(error instanceof Error ? error.message : error)
+    .replace(/^(Error:\s*)+/, '')
+    .replace(/^Error invoking remote method '[^']+':\s*/, '')
+    .replace(/^(Error:\s*)+/, '');
+  // A request the main process could not read comes back as a list of technical details: never shown.
+  if (/^ZodError|"code":\s*"/.test(text)) return 'That could not be done with these choices. Change them and try again.';
   if (text.includes('NOTHING_TO_REMOVE')) return 'There is nothing to remove on these pages.';
   if (/password/i.test(text) && /PASSWORD/.test(text)) return 'This file is protected with a password.';
   return text || 'The pages could not be changed.';
@@ -42,7 +49,7 @@ export async function pageOp<K extends keyof EngineOps>(
   options: { onProgress?: (data: unknown) => void; signal?: AbortSignal } = {},
 ): Promise<EngineOps[K]['result'] | null> {
   try {
-    return await pageContext().engine.call(method, args, { priority: PRIORITY, ...options });
+    return await duringPageCommand(() => pageContext().engine.call(method, args, { priority: PRIORITY, ...options }));
   } catch (error) {
     if (!isCancel(error)) notify(friendlyError(error));
     return null;

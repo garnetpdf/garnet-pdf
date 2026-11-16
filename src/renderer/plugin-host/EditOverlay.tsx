@@ -58,11 +58,20 @@ export function EditOverlay({
       ...all.filter((s) => ids.has(`${s.providerId}:${s.id}`)),
     ]);
   };
+  // Where the pointer last was over this page: the frame under it follows the page at once. After an edit
+  // applied with the keyboard, or an undo, the frame kept the size of the old object until the mouse moved.
+  const lastPoint = useRef<Point | null>(null);
   useEffect(() => {
     let active = true;
     void Promise.all([...host.providers.values()].map((p) => p.hoverCandidates(page))).then(
       (all) => {
-        if (active) setCandidates(all.flat());
+        if (!active) return;
+        const next = all.flat();
+        setCandidates(next);
+        const pt = lastPoint.current;
+        setHover((old) =>
+          old && pt ? next.filter((c) => contains(c.bounds, pt)).at(-1) || null : old,
+        );
       },
     );
     return () => {
@@ -134,6 +143,7 @@ export function EditOverlay({
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const pt = point(e);
+    lastPoint.current = pt;
     if (!gesture) {
       setHover(candidates.filter((c) => contains(c.bounds, pt)).at(-1) || null);
       return;

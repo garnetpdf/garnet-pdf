@@ -18,10 +18,11 @@ import {
   Stamp,
   Tag,
 } from 'lucide-react';
-import type { ComponentType } from 'react';
+import { useCallback, useEffect, type ComponentType } from 'react';
 import { definePlugin, type PluginContext } from '../../plugin-host/types';
 import { ContextMenu } from '../../ui';
 import { useApp } from '../../store';
+import { SpaceStaysHere } from '../organize/menu';
 import { requestTool, useToolRequest, type ToolKind } from '../organize/requests';
 import { pageOp, notify, currentTab } from '../organize/pageActions';
 import { reversePages } from '../organize/commands';
@@ -75,9 +76,28 @@ const MORE: [string, ComponentType<{ size?: number }>, () => void][] = [
 function DialogHost() {
   const request = useToolRequest((s) => s.request);
   const tab = useApp((s) => s.tabs.find((t) => t.info.docId === s.activeId));
-  const close = () => useToolRequest.getState().set(null);
+  // The same function every time: a menu given a new one puts the keyboard back on its first item.
+  const close = useCallback(() => useToolRequest.getState().set(null), []);
+  const opened = request && request.kind !== 'more' ? request.seq : 0;
+  useEffect(() => {
+    if (!opened) return;
+    // A dialog opens with the keyboard on its first field (the choice that is ticked, or the first
+    // box to type in), not on the close button, where Enter would shut it again.
+    const frame = requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>('.page-tools-root .dialog .pt-body')
+        ?.querySelector<HTMLElement>('input[type=radio]:checked, input:not([type=radio]):not([type=checkbox]):not(:disabled), select:not(:disabled), textarea')
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [opened]);
   if (!request) return null;
-  if (request.kind === 'combine') return <CombineDialog key={request.seq} tab={tab} close={close} />;
+  if (request.kind === 'combine')
+    return (
+      <SpaceStaysHere>
+        <CombineDialog key={request.seq} tab={tab} close={close} />
+      </SpaceStaysHere>
+    );
   if (request.kind === 'more')
     return (
       <ContextMenu x={request.x ?? 200} y={request.y ?? 120} onClose={close}>
@@ -99,7 +119,11 @@ function DialogHost() {
     );
   const Component = DIALOGS[request.kind];
   if (!Component || !tab) return null;
-  return <Component key={`${request.seq}:${tab.info.docId}`} tab={tab} close={close} at={request.at} />;
+  return (
+    <SpaceStaysHere>
+      <Component key={`${request.seq}:${tab.info.docId}`} tab={tab} close={close} at={request.at} scope={request.scope} />
+    </SpaceStaysHere>
+  );
 }
 
 function registerTools(ctx: PluginContext): void {

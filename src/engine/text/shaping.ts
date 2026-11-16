@@ -16,7 +16,7 @@ export async function readAsset(url: string): Promise<Uint8Array> {
     return Uint8Array.from(await readFile(local));
   }
   const response = await fetch(url);
-  if (!response.ok) throw new Error('A bundled font could not be loaded.');
+  if (!response.ok) throw new Error('A font that comes with this app could not be loaded.');
   return new Uint8Array(await response.arrayBuffer());
 }
 let pending: Promise<HarfBuzz> | undefined;
@@ -92,6 +92,31 @@ export async function shape(
   } finally {
     buffer.destroy();
   }
+}
+const heights = new WeakMap<Uint8Array, { ascent: number; descent: number }>();
+/**
+ * How far the letters of a font reach above and below their baseline, as parts of the letter size: the
+ * height a reader of the page gives each letter (from the font's horizontal header). Fonts that are not
+ * OpenType, or carry no usable numbers, get the usual 0.8 and 0.2.
+ */
+export async function letterHeights(
+  program: Uint8Array,
+): Promise<{ ascent: number; descent: number }> {
+  const known = heights.get(program);
+  if (known) return known;
+  let found = { ascent: 0.8, descent: 0.2 };
+  if (isOpenType(program)) {
+    const { face } = faceFor(await harfbuzz(), program);
+    const table = face.reference_table('hhea');
+    if (table && table.length >= 8 && face.upem > 0) {
+      const view = new DataView(table.buffer, table.byteOffset, table.byteLength);
+      const ascent = view.getInt16(4) / face.upem,
+        descent = -view.getInt16(6) / face.upem;
+      if (ascent > 0 && descent >= 0 && ascent + descent <= 3) found = { ascent, descent };
+    }
+  }
+  heights.set(program, found);
+  return found;
 }
 export async function supports(program: Uint8Array, text: string): Promise<boolean> {
   if (!isOpenType(program)) return false;

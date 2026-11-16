@@ -103,6 +103,8 @@ export const ops = {
     const count = pdf.countPages();
     for (let i = 0; i < count && !truncated; i++) {
       if (request.cancelled()) throw new Error('CANCELLED');
+      // A page that is too complex to show is left out; the app tells the user (stuck-call guard).
+      if (ctx.skipBlocked(args.docId, i)) continue;
       const page = pdf.loadPage(i);
       const pageId = ctx.pageInfo(args.docId, i).id;
       try {

@@ -241,7 +241,21 @@ function repaintPicture(pdf: mupdf.PDFDocument, ref: mupdf.PDFObject, picture: E
           if (white) for (let k = 0; k < n; k++) pixels[i + k] = paper[k];
         }
       if (jpeg) {
-        ref.writeRawStream(pixmap.asJPEG(JPEG_QUALITY, false));
+        // MuPDF writes the JPEG of a picture in a grey ICC colour space with three colour channels, and the
+        // picture then read as grey came out as stripes of itself. The same numbers in a plain grey (or RGB)
+        // pixmap are written as they are; the picture keeps its own colour space.
+        const plain = new mupdf.Pixmap(n === 1 ? mupdf.ColorSpace.DeviceGray : mupdf.ColorSpace.DeviceRGB, [0, 0, width, height], false);
+        try {
+          // (both views taken after the new pixmap is made: making it may move the engine's memory)
+          const source = pixmap.getPixels(),
+            target = plain.getPixels(),
+            targetStride = plain.getStride(),
+            row = width * n;
+          for (let y = 0; y < height; y++) target.set(source.subarray(y * stride, y * stride + row), y * targetStride);
+          ref.writeRawStream(plain.asJPEG(JPEG_QUALITY, false));
+        } finally {
+          plain.destroy();
+        }
         ref.put('Filter', pdf.newName('DCTDecode'));
       } else {
         const row = width * n;

@@ -1,8 +1,8 @@
 import * as mupdf from 'mupdf';
 import {
-  convertInlineImage, cropImage, deleteObjects, expandSimpleForm, flattenObjects, inlineImageConversionReason, insertImage, interpretPage, reorderObjects, simpleFormExpansionReason,
+  convertInlineImage, cropImage, deleteObjects, expandSimpleForm, flattenObjects, inlineImageConversionReason, insertImage, reorderObjects, simpleFormExpansionReason,
   replaceImage, setFillColor, setOpacity, setStrokeColor, setStrokeWidth, transformObjects,
-  type Matrix, type PageObject, type RGB,
+  type Matrix, type PageModel, type PageObject, type RGB,
 } from '@garnet/pdf-content';
 import type { EngineContext } from '../context';
 import type { OpResult, PageId, Rect } from '../../shared/engine-api';
@@ -41,8 +41,8 @@ declare module '../../shared/engine-api' {
   }
 }
 
-function imageObject(pdf: mupdf.PDFDocument, page: number, id: string): PageObject {
-  const object = flattenObjects(interpretPage(pdf, page).objects).find(o => o.id === id);
+function imageObject(model: PageModel, id: string): PageObject {
+  const object = flattenObjects(model.objects).find(o => o.id === id);
   if (!object) throw new Error('Image selection is stale. Select it again.');
   if (object.kind !== 'image') throw new Error('Extract requires an image XObject.');
   return object;
@@ -86,8 +86,8 @@ function inspectObject(object: PageObject, inlineReason?: string | null, formRea
   return item;
 }
 
-function extract(pdf: mupdf.PDFDocument, page: number, id: string): ExtractResult {
-  const object = imageObject(pdf, page, id);
+function extract(pdf: mupdf.PDFDocument, model: PageModel, id: string): ExtractResult {
+  const object = imageObject(model, id);
   if (object.kind !== 'image') throw new Error('Extract requires an image XObject.');
   const ref = pdf.newIndirect(object.objNum);
   try {
@@ -138,8 +138,8 @@ function extract(pdf: mupdf.PDFDocument, page: number, id: string): ExtractResul
   } finally { ref.destroy(); }
 }
 
-function guardReplacement(pdf: mupdf.PDFDocument, page: number, id: string, bytes: ArrayBuffer): void {
-  const object = flattenObjects(interpretPage(pdf, page).objects).find(o => o.id === id);
+function guardReplacement(pdf: mupdf.PDFDocument, model: PageModel, id: string, bytes: ArrayBuffer): void {
+  const object = flattenObjects(model.objects).find(o => o.id === id);
   if (!object) throw new Error('Image selection is stale. Select it again.');
   if (object.kind === 'inline-image') return;
   if (object.kind !== 'image') throw new Error('Replace requires an image.');
@@ -181,17 +181,21 @@ export const ops = {
   'objects.edit': (ctx: EngineContext, args: PageArg & { action: EditAction }): ObjectsEditResult => {
     const index = ctx.pageIndex(args.docId, args.pageId);
     const action = args.action;
-    if (action.type === 'replace') guardReplacement(ctx.get(args.docId).pdf, index, action.id, action.bytes);
+    // The page is read once for an edit: the model kept from listing the page (or from the edit before) goes
+    // into the edit, and the model the edit builds when it finishes is kept for whatever comes next.
+    if (action.type === 'replace') guardReplacement(ctx.get(args.docId).pdf, ctx.pageModel(args.docId, index), action.id, action.bytes);
     let newIds: Record<string, string[]> = {};
     let selectedIds: string[] = [];
+    let finished: PageModel | undefined;
     const changed = action.type === 'replace' && action.allUses ? 'all' as const : [args.pageId];
     const result = ctx.mutate(args.docId, label(action), changed, pdf => {
       const targets = action.type === 'insert' ? [] : action.type === 'transformMany' ? action.transforms.map(x => x.id)
         : 'ids' in action ? action.ids : [action.id];
+      let model: PageModel | undefined = ctx.pageModel(args.docId, index, true);
       if (action.type === 'expandForm') {
-        const prior = interpretPage(pdf, index);
-        const expanded = expandSimpleForm(pdf, index, action.id);
-        const oldIds = new Set(flattenObjects(prior.objects).map(o => o.id));
+        const oldIds = new Set(flattenObjects(model.objects).map(o => o.id));
+        const expanded = expandSimpleForm(pdf, index, action.id, { model });
+        finished = expanded.model;
         const mapped = new Set(Object.entries(expanded.newIds).filter(([old]) => old !== action.id && oldIds.has(old)).flatMap(([, ids]) => ids));
         selectedIds = expanded.model.objects.filter(o => !mapped.has(o.id) && o.kind !== 'form').map(o => o.id);
         newIds = { ...expanded.newIds, [action.id]: selectedIds };
@@ -201,18 +205,19 @@ export const ops = {
       if (action.type !== 'delete' && action.type !== 'reorder' && action.type !== 'fill' && action.type !== 'stroke' && action.type !== 'strokeWidth') {
         // The page is read once, and again only after an inline image has been converted (which changes it).
         // Reading it for every selected object made moving a multiple selection on a busy page very slow.
-        const firstById = (model: ReturnType<typeof interpretPage>) => {
+        const firstById = (page: PageModel) => {
           const map = new Map<string, PageObject>();
-          for (const o of flattenObjects(model.objects)) if (!map.has(o.id)) map.set(o.id, o);
+          for (const o of flattenObjects(page.objects)) if (!map.has(o.id)) map.set(o.id, o);
           return map;
         };
-        let objectsById = firstById(interpretPage(pdf, index));
+        let objectsById = firstById(model);
         for (const original of targets) {
           const current = originals[original];
           const object = objectsById.get(current);
           if (object?.kind !== 'inline-image') continue;
-          const promoted = convertInlineImage(pdf, index, current);
+          const promoted = convertInlineImage(pdf, index, current, { model });
           for (const [old, now] of Object.entries(originals)) originals[old] = promoted.newIds[now]?.[0] ?? now;
+          model = promoted.model;
           objectsById = firstById(promoted.model);
         }
       }
@@ -222,39 +227,43 @@ export const ops = {
         let current = { ...originals };
         for (const item of action.transforms) {
           const id = current[item.id];
-          const next = transformObjects(pdf, index, [id], item.matrix);
+          const next = transformObjects(pdf, index, [id], item.matrix, { model });
+          model = next.model;
           current = Object.fromEntries(Object.entries(current).map(([old, mapped]) => [old, next.newIds[mapped]?.[0] ?? mapped]));
         }
+        finished = model;
         newIds = Object.fromEntries(Object.entries(current).map(([old, now]) => [old, [now]]));
         selectedIds = Object.values(current);
         return;
       }
       const currentIds = targets.map(id => originals[id]);
-      const edit = action.type === 'transform' ? transformObjects(pdf, index, currentIds, action.matrix)
-        : action.type === 'delete' ? deleteObjects(pdf, index, currentIds)
-        : (action.type === 'fill' || action.type === 'stroke') ? (action.type === 'fill' ? setFillColor(pdf, index, currentIds, action.color) : setStrokeColor(pdf, index, currentIds, action.color))
-        : action.type === 'opacity' ? setOpacity(pdf, index, currentIds, action.alpha)
-        : action.type === 'strokeWidth' ? setStrokeWidth(pdf, index, currentIds, action.width)
-        : action.type === 'reorder' ? reorderObjects(pdf, index, currentIds, action.direction)
-        : action.type === 'replace' ? replaceImage(pdf, index, originals[action.id], new Uint8Array(action.bytes), action.fit, action.allUses)
-        : action.type === 'crop' ? cropImage(pdf, index, originals[action.id], action.clip)
-        : action.type === 'insert' ? insertImage(pdf, index, new Uint8Array(action.bytes), action.rect)
+      const edit = action.type === 'transform' ? transformObjects(pdf, index, currentIds, action.matrix, { model })
+        : action.type === 'delete' ? deleteObjects(pdf, index, currentIds, { model })
+        : (action.type === 'fill' || action.type === 'stroke') ? (action.type === 'fill' ? setFillColor(pdf, index, currentIds, action.color, { model }) : setStrokeColor(pdf, index, currentIds, action.color, { model }))
+        : action.type === 'opacity' ? setOpacity(pdf, index, currentIds, action.alpha, { model })
+        : action.type === 'strokeWidth' ? setStrokeWidth(pdf, index, currentIds, action.width, { model })
+        : action.type === 'reorder' ? reorderObjects(pdf, index, currentIds, action.direction, { model })
+        : action.type === 'replace' ? replaceImage(pdf, index, originals[action.id], new Uint8Array(action.bytes), action.fit, action.allUses, { model })
+        : action.type === 'crop' ? cropImage(pdf, index, originals[action.id], action.clip, { model })
+        : action.type === 'insert' ? insertImage(pdf, index, new Uint8Array(action.bytes), action.rect, { model })
         : (() => { throw new Error('Unknown object action.'); })();
+      finished = edit.model;
       newIds = Object.fromEntries(targets.map(id => [id, edit.newIds[originals[id]] ?? []]));
       const ids: string[] = action.type === 'insert' ? ('id' in edit ? [String(edit.id)] : [])
         : 'ids' in action ? action.ids
         : [action.id];
       selectedIds = action.type === 'insert' ? ids : ids.flatMap(id => newIds[id] ?? []);
     });
+    if (finished) ctx.keepPageModel(args.docId, index, finished);
     return { ...result, newIds, selectedIds };
   },
   'objects.extract': (ctx: EngineContext, args: PageArg & { id: string }): ExtractResult => {
     const doc = ctx.get(args.docId);
-    return extract(doc.pdf, ctx.pageIndex(args.docId, args.pageId), args.id);
+    return extract(doc.pdf, ctx.pageModel(args.docId, ctx.pageIndex(args.docId, args.pageId)), args.id);
   },
   'objects.inspect': (ctx: EngineContext, args: PageArg): InspectResult => {
     const doc = ctx.get(args.docId);
-    const model = interpretPage(doc.pdf, ctx.pageIndex(args.docId, args.pageId));
+    const model = ctx.pageModel(args.docId, ctx.pageIndex(args.docId, args.pageId));
     return { revision: doc.revision, contentRevision: model.revision, userToPage: model.userToPage,
       objects: model.objects.map(o => {
         let hasMask = false;

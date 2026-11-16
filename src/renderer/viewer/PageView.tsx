@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, memo } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { LinkInfo, PageInfo, SearchHit, TextLine } from '../../shared/engine-api';
 import type { Tab } from '../store';
 import { useApp } from '../store';
@@ -8,11 +14,16 @@ import { ContextMenu } from '../ui';
 import type { MenuItem } from '../plugin-host/types';
 import { EditOverlay } from '../plugin-host/EditOverlay';
 import { inverse, viewMatrix, viewPointToPage, transformRect } from '../plugin-host/geometry';
+import { pageNotShown } from '../../engine/guard';
+import { usePageBlocked } from './not-shown-store';
+import { PageNotShown, type NotShownReason } from './PageNotShown';
+import { textLineStyle } from './text-layer';
 export const CSS_DPI = 96 / 72;
-let closing = false;
-window.addEventListener('beforeunload', () => {
-  closing = true;
-});
+
+/** After this long without a picture the page says that it is taking longer than usual. */
+const SLOW_AFTER_MS = 5000;
+const wasCancelled = (error: unknown) =>
+  String((error as Error | undefined)?.message ?? error) === 'CANCELLED';
 export function PageView({
   tab,
   page,
@@ -32,7 +43,13 @@ export function PageView({
     [lines, setLines] = useState<TextLine[]>([]),
     [links, setLinks] = useState<LinkInfo[]>([]),
     [tiles, setTiles] = useState<{ x: number; y: number; w: number; h: number; key: string }[]>([]),
-    [painted, setPainted] = useState(false);
+    [painted, setPainted] = useState(false),
+    // A page the engine cannot show gets a calm stand-in instead of a picture: one it gave up on (kept by the
+    // engine client for as long as the document is open), or one whose drawing failed.
+    [failed, setFailed] = useState<NotShownReason | null>(null),
+    [slow, setSlow] = useState(false);
+  const blocked = usePageBlocked(tab.info.docId, page.id);
+  const notShown: NotShownReason | null = blocked ? 'too-complex' : failed;
   const mode = useApp((s) => s.mode),
     hits = useApp((s) => s.hits),
     scale = tab.zoom * CSS_DPI,
@@ -41,9 +58,21 @@ export function PageView({
   const keyBase = `${docId}:${revision}:${page.id}:${scale.toFixed(4)}:${dpr}:true:true`;
   useEffect(() => {
     if (!visible) return;
+    setFailed(null);
+    setSlow(false);
+    if (blocked) {
+      // Never drawn or read again by itself: only "Try again" lifts this.
+      setPainted(false);
+      setLines([]);
+      setLinks([]);
+      return;
+    }
     const controller = new AbortController();
     let disposed = false;
     setPainted(false);
+    const slowTimer = setTimeout(() => {
+      if (!disposed) setSlow(true);
+    }, SLOW_AFTER_MS);
     const render = async (s: number) => {
       const key = `${docId}:${revision}:${page.id}:${s.toFixed(4)}:${dpr}:true:true:full`;
       let bitmap = cache.get(key);
@@ -62,6 +91,7 @@ export function PageView({
         c.height = bitmap.height;
         c.getContext('2d')?.drawImage(bitmap, 0, 0);
         setPainted(true);
+        clearTimeout(slowTimer);
         window.dispatchEvent(
           new CustomEvent('garnet:paint', { detail: { docId, pageId: page.id } }),
         );
@@ -71,7 +101,15 @@ export function PageView({
       await render(Math.min(scale, 0.55));
       if (tab.zoom <= 2) await render(scale);
     })().catch((e) => {
-      if (!controller.signal.aborted) toast(String(e));
+      clearTimeout(slowTimer);
+      if (controller.signal.aborted || disposed || wasCancelled(e)) return;
+      const reason = pageNotShown(e);
+      // The stand-in says it all: no error message on top of it.
+      if (reason) setFailed(reason.reason);
+      else {
+        setFailed('failed');
+        toast(String(e));
+      }
     });
     void engine
       .call('core.text', { docId, pageId: page.id }, { signal: controller.signal, priority: 30 })
@@ -91,11 +129,12 @@ export function PageView({
       .catch(() => {});
     return () => {
       disposed = true;
+      clearTimeout(slowTimer);
       controller.abort();
     };
-  }, [docId, revision, page.id, scale, dpr, visible, tab.zoom]);
+  }, [docId, revision, page.id, scale, dpr, visible, tab.zoom, blocked]);
   useEffect(() => {
-    if (!visible || tab.zoom <= 2) {
+    if (!visible || tab.zoom <= 2 || notShown) {
       setTiles([]);
       return;
     }
@@ -139,6 +178,7 @@ export function PageView({
     viewport.y,
     viewport.width,
     viewport.height,
+    notShown,
   ]);
   const pageModel = useMemo(() => {
     const rotated = page.rotation % 180 !== 0;
@@ -188,21 +228,19 @@ export function PageView({
       {tiles.map((tile) => (
         <Tile key={tile.key} tile={tile} docId={docId} page={page} scale={scale} dpr={dpr} />
       ))}
-      {!painted && <div className="page-loading">Loading page {page.index + 1}</div>}
+      {!painted && !notShown && (
+        <div className="page-loading">
+          {/* Near the top and in sight while a tall page is scrolled through, not in its far-away middle. */}
+          <div className="page-loading-body">
+            <span>Loading page {page.index + 1}</span>
+            {slow && <span>This is taking longer than usual.</span>}
+          </div>
+        </div>
+      )}
+      {notShown && <PageNotShown docId={docId} pageId={page.id} reason={notShown} />}
       <div className="text-layer" style={{ pointerEvents: mode === 'Edit' ? 'none' : undefined }}>
         {lines.map((line, i) => (
-          <span
-            key={i}
-            dir="auto"
-            style={{
-              left: line.bbox[0] * scale,
-              top: line.bbox[1] * scale,
-              width: (line.bbox[2] - line.bbox[0]) * scale,
-              height: (line.bbox[3] - line.bbox[1]) * scale,
-              fontSize: (line.chars[0]?.size || 12) * scale,
-              lineHeight: `${(line.bbox[3] - line.bbox[1]) * scale}px`,
-            }}
-          >
+          <span key={i} dir="auto" style={textLineStyle(line, scale)}>
             {line.text}
           </span>
         ))}
@@ -251,7 +289,7 @@ export function PageView({
           }}
         />
       ))}
-      {activeTool && (
+      {activeTool && !notShown && (
         <div
           className="tool-overlay"
           style={{ cursor: activeTool.cursor }}
@@ -306,7 +344,7 @@ export function PageView({
           ))}
         </ContextMenu>
       )}
-      {mode === 'Edit' && (
+      {mode === 'Edit' && !notShown && (
         <EditOverlay host={host} page={pageModel} scale={scale} canvas={canvas} />
       )}
     </div>
@@ -359,7 +397,8 @@ function Tile({
         ref.current.dataset.painted = 'true';
       }
     })().catch((e) => {
-      if (!abort.signal.aborted) toast(String(e));
+      // A page that cannot be shown has its stand-in on the page itself.
+      if (!abort.signal.aborted && !wasCancelled(e) && !pageNotShown(e)) toast(String(e));
     });
     return () => abort.abort();
   }, [tile.key, docId, page.id, scale, dpr, tile.x, tile.y, tile.w, tile.h]);
@@ -372,91 +411,6 @@ function Tile({
     />
   );
 }
-function ThumbnailView({
-  tab,
-  page,
-  onClick,
-  active,
-}: {
-  tab: Tab;
-  page: PageInfo;
-  onClick: () => void;
-  active: boolean;
-}) {
-  const canvas = useRef<HTMLCanvasElement>(null),
-    button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const abort = new AbortController();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
-        observer.disconnect();
-        void engine
-          .call(
-            'core.render',
-            {
-              docId: tab.info.docId,
-              pageId: page.id,
-              scale: 0.18,
-              dpr: 1,
-              annots: true,
-              forms: true,
-            },
-            { signal: abort.signal, priority: 1 },
-          )
-          .then((r) => {
-            if (r.bitmap && canvas.current && !abort.signal.aborted) {
-              const c = canvas.current;
-              c.width = r.width;
-              c.height = r.height;
-              c.getContext('2d')?.drawImage(r.bitmap, 0, 0);
-              r.bitmap.close();
-              c.dataset.revision = String(tab.info.revision);
-              if (page.index === 0 && tab.file.handle)
-                void new Promise<Blob | null>((resolve) => c.toBlob(resolve, 'image/png'))
-                  .then(async (b) => {
-                    if (!b || abort.signal.aborted || closing) return;
-                    const bytes = await b.arrayBuffer();
-                    if (!abort.signal.aborted && !closing)
-                      await window.garnet.recent.setThumbnail(tab.file.handle, bytes);
-                  })
-                  .catch(() => {});
-            }
-          })
-          .catch(() => {});
-      },
-      { rootMargin: '150px' },
-    );
-    if (button.current) observer.observe(button.current);
-    return () => {
-      observer.disconnect();
-      abort.abort();
-    };
-  }, [tab.info.docId, tab.info.revision, page.id, tab.file.handle, page.index]);
-  useEffect(() => {
-    if (active) button.current?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
-  return (
-    <button
-      ref={button}
-      className={`thumbnail ${active ? 'active' : ''}`}
-      onClick={onClick}
-      aria-label={`Page ${page.index + 1}`}
-      aria-current={active ? 'page' : undefined}
-    >
-      <canvas ref={canvas} style={{ aspectRatio: `${page.width}/${page.height}` }} />
-      <span>{page.label || page.index + 1}</span>
-    </button>
-  );
-}
-export const Thumbnail = memo(
-  ThumbnailView,
-  (a, b) =>
-    a.page === b.page &&
-    a.active === b.active &&
-    a.tab.info === b.tab.info &&
-    a.tab.file.handle === b.tab.file.handle,
-);
 export function hitLabel(hit: SearchHit) {
   return `Page ${hit.pageIndex + 1}`;
 }

@@ -6,6 +6,7 @@ import { useApp, type Tab } from '../../store';
 import type { PluginContext } from '../../plugin-host/types';
 import type { DocumentInfo, EngineClient } from '../../../shared/engine-api';
 import { createEngineClient } from '../../../engine/client';
+import { blockedPages, pageCountText } from '../../viewer/not-shown-store';
 import './p4b.css';
 
 /**
@@ -20,10 +21,23 @@ export async function withIsolatedCopy<T>(
   const snapshot = await ctx.engine.call('core.snapshot', { docId });
   const size = snapshot.bytes.byteLength;
   const client = createEngineClient();
+  // Pages the open document has given up on (too complex to show) are not run in the copy either. The copy
+  // numbers its pages afresh, from 1 in page order, so they are named by position.
+  const notShown = blockedPages(docId);
+  const blocked = (tabFor(docId)?.info.pages ?? [])
+    .filter((page) => notShown.includes(page.id))
+    .map((page) => page.index + 1);
+  const stop = client.subscribe((event) => {
+    if (event.type === 'skipped')
+      ctx.ui.toast(
+        `${pageCountText(event.pages.length)} ${event.pages.length === 1 ? 'was' : 'were'} left out: too complex to show.`,
+      );
+  });
   try {
-    const copy = await client.call('core.open', { bytes: snapshot.bytes });
+    const copy = await client.call('core.open', { bytes: snapshot.bytes, restore: { blocked } });
     return await run(client, copy, size);
   } finally {
+    stop();
     client.terminate();
   }
 }

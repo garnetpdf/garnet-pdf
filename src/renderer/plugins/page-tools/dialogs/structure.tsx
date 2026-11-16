@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, FilePlus2, X } from 'lucide-react';
 import type { PageId } from '../../../../shared/engine-api';
 import type { SplitMode } from '../../../../engine/pages/split';
+import { extractedFileNames } from '../../../../engine/pages/names';
 import { rangeError } from '../../../../engine/pages/range';
 import { useApp, type Tab } from '../../../store';
 import { Button, Dialog, IconButton } from '../../../ui';
@@ -22,11 +23,14 @@ import {
 } from '../../organize/pageActions';
 import { selectedInOrder } from '../../organize/state';
 import { ErrorText, Footer, PAPER, Row, Section, formatBytes, usePageScope } from '../fields';
+import { FolderSaveSteps, useFolderSave } from './save-folder';
 
 export interface DialogProps {
   tab: Tab;
   close: () => void;
   at?: number;
+  /** Start with the selected pages (the dialog was opened from a page's own menu). */
+  scope?: 'selected';
 }
 
 function useBusy() {
@@ -191,33 +195,59 @@ export function InsertDialog({ tab, close, at, blank: startBlank }: DialogProps 
   );
 }
 
-export function ExtractDialog({ tab, close }: DialogProps) {
-  const scope = usePageScope(tab);
+/** The most files one split or one "each page to its own file" makes (the main process takes no more in one request). */
+const MOST_FILES = 2000;
+
+export function ExtractDialog({ tab, close, scope: startScope }: DialogProps) {
+  // Extracting starts with the pages that are picked, or the page in view; "all pages" would only copy the document.
+  const picked = selectedInOrder(tab.info.docId, tab.info.pages).length > 0;
+  const scope = usePageScope(tab, { preferred: startScope ?? (picked ? 'selected' : 'current') });
   const [each, setEach] = useState(false);
   const [remove, setRemove] = useState(false);
   const { busy, run } = useBusy();
   const all = scope.ids.length >= tab.info.pageCount;
-  const error = scope.error ?? (remove && all ? 'Keep at least one page in the document, or extract without deleting.' : null);
+  const tooMany = each && scope.ids.length > MOST_FILES ? `Choose at most ${MOST_FILES.toLocaleString()} pages to save as separate files.` : null;
+  const error = scope.error ?? (remove && all ? 'Keep at least one page in the document, or extract without deleting.' : tooMany);
+  // One file for each page: the names are shown for the chosen folder first, and the pages are
+  // removed from this document (when asked) only after every file is safely written.
+  const names = extractedFileNames(
+    tab.file.name,
+    [...scope.indices].sort((a, b) => a - b),
+    true,
+  );
+  const save = useFolderSave({
+    title: 'Choose a folder for the extracted pages',
+    nearHandle: tab.file.handle || undefined,
+    produce: async (_progress, signal) => {
+      const result = await pageOp('pages.extract', { docId: tab.info.docId, pageIds: scope.ids, each: true, baseName: tab.file.name }, { signal });
+      return result ? result.files : null;
+    },
+    afterSave: async () => {
+      if (!remove) return;
+      if (await pageOp('pages.delete', { docId: tab.info.docId, pageIds: scope.ids })) void refreshOutline(tab.info.docId);
+    },
+  });
   const submit = () =>
     run(async () => {
       if (error) return;
-      const result = await pageOp('pages.extract', { docId: tab.info.docId, pageIds: scope.ids, each, deleteAfter: remove, baseName: tab.file.name });
-      if (!result) return;
       if (each) {
-        const saved = await window.garnet.saveFiles({
-          files: result.files.map((f) => ({ name: f.name, bytes: f.bytes, expectedPageCount: f.pageCount })),
-          title: 'Choose a folder for the extracted pages',
-          nearHandle: tab.file.handle || undefined,
-        });
-        if (saved) notify(`Saved ${plural(saved.files.length, 'file')} in ${saved.folderName}.`);
-        else if (remove) notify('The pages were removed. Undo to bring them back, then extract again.');
-      } else {
-        const file = result.files[0];
-        await openAsNewTab(file.bytes, file.name);
+        await save.review(names);
+        return;
       }
+      const result = await pageOp('pages.extract', { docId: tab.info.docId, pageIds: scope.ids, deleteAfter: remove, baseName: tab.file.name });
+      if (!result) return;
+      const file = result.files[0];
+      await openAsNewTab(file.bytes, file.name);
       if (remove) void refreshOutline(tab.info.docId);
       close();
     });
+  const leave = () => (save.step?.kind === 'saving' ? save.stop() : close());
+  if (save.step)
+    return (
+      <Dialog title="Extract pages" onClose={leave}>
+        <FolderSaveSteps save={save} names={names} onClose={close} />
+      </Dialog>
+    );
   return (
     <Dialog title="Extract pages" onClose={close}>
       <div className="pt-body">
@@ -234,11 +264,18 @@ export function ExtractDialog({ tab, close }: DialogProps) {
         </Section>
         <p className="pt-note">
           {each
-            ? `You will choose a folder for ${plural(scope.ids.length, 'file')}.`
+            ? `You will choose a folder for ${plural(scope.ids.length, 'file')} and see ${scope.ids.length === 1 ? 'its name' : 'their names'} before anything is saved.`
             : `The ${plural(scope.ids.length, 'page')} open in a new tab; bookmarks, links and form fields on them are kept.`}
         </p>
       </div>
-      <Footer busy={busy} disabled={Boolean(error)} action={each ? 'Extract and save…' : 'Extract'} onAction={() => void submit()} onCancel={close} extra={<ErrorText>{remove && all ? error : null}</ErrorText>} />
+      <Footer
+        busy={busy || save.asking}
+        disabled={Boolean(error)}
+        action={each ? (save.hasFolder ? 'Continue' : 'Choose folder…') : 'Extract'}
+        onAction={() => void submit()}
+        onCancel={close}
+        extra={<ErrorText>{((remove && all) || tooMany ? error : null) ?? save.error}</ErrorText>}
+      />
     </Dialog>
   );
 }
@@ -254,13 +291,14 @@ interface PlanItem {
 
 export function SplitDialog({ tab, close }: DialogProps) {
   const [mode, setMode] = useState<SplitMode>('every');
-  const [every, setEvery] = useState('10');
+  // Ten pages to a file, or two halves when the document is short, so the dialog opens with a split that works.
+  const [every, setEvery] = useState(String(tab.info.pageCount > 10 ? 10 : Math.max(1, Math.ceil(tab.info.pageCount / 2))));
   const [megabytes, setMegabytes] = useState('5');
   const [before, setBefore] = useState('');
   const [pattern, setPattern] = useState('');
   const [plan, setPlan] = useState<PlanItem[] | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
-  const { busy, progress, setProgress, run } = useBusy();
+  const { busy, run } = useBusy();
   const options = useMemo(() => {
     const base = { mode, baseName: tab.file.name, pattern: pattern.trim() || undefined };
     if (mode === 'every') return { ...base, every: Number(every) };
@@ -302,29 +340,45 @@ export function SplitDialog({ tab, close }: DialogProps) {
       clearTimeout(timer);
     };
   }, [options, inputError, tab.info.docId, tab.info.revision]);
-  const error = inputError ?? planError ?? (plan && plan.length < 2 ? 'This would make only one file. Choose smaller parts.' : null);
+  const error =
+    tab.info.pageCount < 2
+      ? 'This document has only one page, so there is nothing to split.'
+      : (inputError ?? planError ?? (plan && plan.length < 2 ? 'This would make only one file. Choose smaller parts.' : plan && plan.length > MOST_FILES ? `This would make more than ${MOST_FILES.toLocaleString()} files. Choose larger parts.` : null));
+  // The folder is asked for once; its dialog is followed by the list of names for that folder, and
+  // the files are made and written only after the user has seen them and chosen.
+  const names = plan?.map((item) => item.name) ?? [];
+  const save = useFolderSave({
+    title: 'Choose a folder for the split files',
+    nearHandle: tab.file.handle || undefined,
+    produce: async (progress, signal) => {
+      progress(`Preparing 0 of ${names.length} files…`);
+      const result = await pageOp(
+        'pages.split',
+        { docId: tab.info.docId, ...options },
+        {
+          signal,
+          onProgress: (data) => {
+            const p = data as { done?: number; total?: number };
+            if (p && p.total) progress(`Preparing ${p.done} of ${p.total} files…`);
+          },
+        },
+      );
+      return result ? result.files : null;
+    },
+  });
   const submit = () =>
     run(async () => {
       if (error || !plan) return;
-      setProgress(`Preparing 0 of ${plan.length} files…`);
-      const result = await pageOp('pages.split', { docId: tab.info.docId, ...options }, {
-        onProgress: (data) => {
-          const p = data as { done?: number; total?: number };
-          if (p && p.total) setProgress(`Preparing ${p.done} of ${p.total} files…`);
-        },
-      });
-      if (!result) return;
-      setProgress('Saving…');
-      const saved = await window.garnet.saveFiles({
-        files: result.files.map((f) => ({ name: f.name, bytes: f.bytes, expectedPageCount: f.pageCount })),
-        title: 'Choose a folder for the split files',
-        nearHandle: tab.file.handle || undefined,
-      });
-      if (!saved) return;
-      notify(`Saved ${plural(saved.files.length, 'file')} in ${saved.folderName}.`);
-      close();
+      await save.review(names);
     });
   const oversize = plan?.filter((p) => p.oversize).length ?? 0;
+  const leave = () => (save.step?.kind === 'saving' ? save.stop() : close());
+  if (save.step)
+    return (
+      <Dialog title="Split document" onClose={leave}>
+        <FolderSaveSteps save={save} names={names} onClose={close} />
+      </Dialog>
+    );
   return (
     <Dialog title="Split document" onClose={close}>
       <div className="pt-body pt-wide">
@@ -382,7 +436,14 @@ export function SplitDialog({ tab, close }: DialogProps) {
         {oversize > 0 && <p className="pt-note pt-warn">{plural(oversize, 'page')} alone {oversize === 1 ? 'is' : 'are'} larger than the limit and will be saved on {oversize === 1 ? 'its' : 'their'} own.</p>}
         <p className="pt-note">The original document is not changed. Bookmarks, links and labels are kept in each file.</p>
       </div>
-      <Footer busy={busy} progress={progress} disabled={Boolean(error) || !plan} action="Split and save…" onAction={() => void submit()} onCancel={close} extra={<ErrorText>{plan ? null : inputError}</ErrorText>} />
+      <Footer
+        busy={busy || save.asking}
+        disabled={Boolean(error) || !plan}
+        action={save.hasFolder ? 'Continue' : 'Choose folder…'}
+        onAction={() => void submit()}
+        onCancel={close}
+        extra={<ErrorText>{(plan ? error : null) ?? save.error}</ErrorText>}
+      />
     </Dialog>
   );
 }

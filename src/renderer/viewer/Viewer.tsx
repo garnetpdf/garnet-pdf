@@ -20,16 +20,29 @@ function locate(rows: Row[], contentWidth: number, x: number, y: number) {
     index: item.index,
     fx: (x - (rowLeft + item.left)) / item.width,
     fy: (y - row.top) / item.height,
+    width: item.width,
+    height: item.height,
   };
 }
-/** Where that same spot of that page sits in a new layout. */
-function place(rows: Row[], contentWidth: number, spot: { index: number; fx: number; fy: number }) {
+/**
+ * Where that same spot of that page sits in a new layout: at the same share of the page when the zoom changed,
+ * or at the same distance from the page's top left corner when the document changed (a page that was turned or
+ * resized keeps its corner where it was, so turning it back brings the view back to where it was).
+ */
+function place(
+  rows: Row[],
+  contentWidth: number,
+  spot: NonNullable<ReturnType<typeof locate>> & { sameDistance: boolean },
+) {
   for (const row of rows) {
     const item = row.pages.find((p) => p.index === spot.index);
     if (item)
       return {
-        x: (contentWidth - row.width) / 2 + item.left + spot.fx * item.width,
-        y: row.top + spot.fy * item.height,
+        x:
+          (contentWidth - row.width) / 2 +
+          item.left +
+          spot.fx * (spot.sameDistance ? spot.width : item.width),
+        y: row.top + spot.fy * (spot.sameDistance ? spot.height : item.height),
       };
   }
   return null;
@@ -38,6 +51,29 @@ interface ViewPoint {
   x: number;
   y: number;
 }
+/** An editor that is open on a page: a text edit box, or a comment being written. */
+const OPEN_EDITORS = '.text-edit-layer, .annot-text-editor';
+
+/**
+ * The pages that hold an open editor, or the keyboard focus (a form field being typed in): they stay in place
+ * however far they are scrolled, until the editor closes. Taking such a page away would close its editor and
+ * lose what was typed. Read from the pages as they are on screen.
+ */
+function pagesHeld(root: HTMLElement | null): Set<string> {
+  const held = new Set<string>();
+  if (!root) return held;
+  const focus = document.activeElement;
+  const inside = [
+    ...root.querySelectorAll(OPEN_EDITORS),
+    ...(focus && root.contains(focus) ? [focus] : []),
+  ];
+  for (const element of inside) {
+    const number = element.closest<HTMLElement>('[data-page-number]')?.dataset.pageNumber;
+    if (number) held.add(number);
+  }
+  return held;
+}
+
 export function Viewer({ tab }: { tab: Tab }) {
   const ref = useRef<HTMLDivElement>(null),
     space = useRef(false),
@@ -164,22 +200,31 @@ export function Viewer({ tab }: { tab: Tab }) {
       layout: tab.layout,
       rotation: tab.rotation,
     };
-    const zoomOnly =
-      before.zoom !== tab.zoom &&
+    const sameView =
       before.docId === tab.info.docId &&
       before.page === tab.page &&
       before.layout === tab.layout &&
       before.rotation === tab.rotation;
-    if (zoomOnly && el) {
+    const zoomOnly = before.zoom !== tab.zoom && sameView;
+    // Only the list of pages was replaced: a change was made to the document, or it came back from a reopen.
+    // The view stays where it is (it used to jump to the top of the page).
+    const listOnly =
+      before.zoom === tab.zoom &&
+      sameView &&
+      shown.current.rows.length > 0 &&
+      shown.current.rows !== rows;
+    if ((zoomOnly || listOnly) && el) {
       const middle = { x: el.clientWidth / 2, y: el.clientHeight / 2 };
-      const anchor = zoomAnchor.current ?? { from: middle, to: middle };
+      const anchor = (zoomOnly ? zoomAnchor.current : null) ?? { from: middle, to: middle };
       zoomAnchor.current = null;
-      const spot = locate(
+      const found = locate(
         shown.current.rows,
         shown.current.width,
         scrolled.current.left + anchor.from.x,
         scrolled.current.top + anchor.from.y,
       );
+      // the document changed, not the zoom: the spot keeps its distance from the corner of its page
+      const spot = found && { ...found, sameDistance: listOnly };
       const target = spot && place(rows, maxWidth, spot);
       if (target) {
         el.scrollLeft = target.x - anchor.to.x;
@@ -252,6 +297,7 @@ export function Viewer({ tab }: { tab: Tab }) {
       useApp.getState().updateTab(tab.info.docId, { page: row.pages[0].index });
     }
   };
+  const held = pagesHeld(ref.current);
   return (
     <div
       className={`viewer ${hand ? 'hand' : ''} ${presentation ? 'presentation-view' : ''}`}
@@ -336,6 +382,8 @@ export function Viewer({ tab }: { tab: Tab }) {
             }}
           >
             {row.pages.map((item) => {
+              // Pages far from the view are not drawn and keep nothing in memory, unless they hold an editor
+              // (they are then left as they are, without being drawn again, until it closes).
               const visible =
                 row.top + row.height > view.top - 400 && row.top < view.top + view.height + 400;
               const page = tab.info.pages[item.index];
@@ -347,7 +395,7 @@ export function Viewer({ tab }: { tab: Tab }) {
                   data-page-number={item.index + 1}
                   style={{ left: item.left, width: item.width, height: item.height }}
                 >
-                  {visible ? (
+                  {visible || held.has(String(item.index + 1)) ? (
                     <PageView
                       tab={tab}
                       page={page}

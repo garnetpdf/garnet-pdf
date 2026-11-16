@@ -13,6 +13,8 @@ import {
   selectPages,
   targetPages,
 } from './pageActions';
+import { confirmDelete } from './confirm';
+import { nudgeGap } from './selection';
 import { useOrganize } from './state';
 
 function withTab<T>(fn: (tab: Tab) => Promise<T>): Promise<T | undefined> {
@@ -29,7 +31,11 @@ export function rotatePages(delta: number, ids?: PageId[]): Promise<unknown> {
   });
 }
 
-export function deletePages(ids?: PageId[]): Promise<unknown> {
+/**
+ * Deletes pages after asking (the question names the pages and says Undo brings them back).
+ * `ask: false` is for commands that already said what they do, such as Cut.
+ */
+export function deletePages(ids?: PageId[], options: { ask?: boolean } = {}): Promise<unknown> {
   return withTab(async (tab) => {
     const pageIds = ids ?? targetPages(tab);
     if (!pageIds.length) return;
@@ -37,7 +43,10 @@ export function deletePages(ids?: PageId[]): Promise<unknown> {
       notify('A document needs at least one page. Keep one page or extract the pages instead.');
       return;
     }
-    const first = Math.min(...pageIds.map((id) => tab.info.pages.findIndex((p) => p.id === id)));
+    const indices = pageIds.map((id) => tab.info.pages.findIndex((p) => p.id === id)).filter((i) => i >= 0);
+    if (indices.length !== pageIds.length) return;
+    if (options.ask !== false && !(await confirmDelete(indices))) return;
+    const first = Math.min(...indices);
     const result = await pageOp('pages.delete', { docId: tab.info.docId, pageIds });
     if (!result) return;
     const next = result.pages[Math.min(first, result.pages.length - 1)];
@@ -85,6 +94,14 @@ export async function movePages(docId: string, ids: PageId[], before: number): P
   return true;
 }
 
+/** Moves pages `delta` places up (negative) or down, as one undo step. False when they cannot move. */
+export async function nudgePages(docId: string, ids: PageId[], delta: number): Promise<boolean> {
+  const tab = useApp.getState().tabs.find((t) => t.info.docId === docId);
+  if (!tab) return false;
+  const before = nudgeGap(tab.info.pages, ids, delta);
+  return before === null ? false : movePages(docId, ids, before);
+}
+
 export function copyPages(ids?: PageId[]): Promise<unknown> {
   return withTab(async (tab) => {
     const pageIds = ids ?? targetPages(tab);
@@ -100,7 +117,7 @@ export function cutPages(ids?: PageId[]): Promise<unknown> {
       notify('A document needs at least one page. Use Copy instead.');
       return;
     }
-    if (await copyPagesToClipboard(tab, pageIds)) await deletePages(pageIds);
+    if (await copyPagesToClipboard(tab, pageIds)) await deletePages(pageIds, { ask: false });
   });
 }
 

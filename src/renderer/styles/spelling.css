@@ -1,0 +1,150 @@
+/* The Spelling section of Settings. */
+.spelling-settings {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.spelling-settings h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.spelling-settings .field {
+  margin: 10px 0 12px;
+}
+.spelling-languages {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.spelling-languages legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text-muted);
+}
+.spelling-languages label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.spelling-languages:disabled label {
+  color: var(--text-muted);
+}
+
+/* The words added with "Add to dictionary", in the Spelling section of Settings. */
+.spelling-words {
+  margin-top: 12px;
+}
+.spelling-words-title {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+}
+.spelling-words ul {
+  max-height: 132px;
+  margin: 0;
+  padding: 2px 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.spelling-words li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  padding: 0 4px 0 10px;
+}
+.spelling-words li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.spelling-words li button {
+  flex: none;
+}
+
+/* The right-click menu of a place where text is typed. It looks like the other menus of the window
+   (.context-menu) and lies above dialogs, which have places to type in too. */
+.text-menu {
+  z-index: 1900;
+  max-width: 320px;
+  -webkit-app-region: no-drag;
+}
+/* Until Chromium has said what it knows about the place, the menu lets the mouse through to the text
+   under it: Chromium looks at what lies where the caret is, and must find the text there, not the
+   menu. A click on the menu in that time is still taken for the menu (spelling.tsx, overMenu). */
+.text-menu[data-ready='false'] {
+  pointer-events: none;
+}
+/* A thin line along the top of the menu while Chromium is still looking for suggestions. It comes up
+   only when that takes longer than a moment, and it is drawn without the help of the page, which can
+   do nothing in that time. It takes no room, so nothing moves when it goes. */
+.text-menu[data-ready='false']::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0;
+  animation: text-menu-looking 0.9s ease-in-out 0.25s infinite alternate;
+}
+@keyframes text-menu-looking {
+  from {
+    opacity: 0.15;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+.text-menu button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.text-menu button.active:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.text-menu-note {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+}
+.text-menu-line {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
+}
+/* Said aloud by a screen reader, not shown. */
+.text-menu-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* For people who have asked their computer for less movement: the line comes up and stays still. */
+@media (prefers-reduced-motion: reduce) {
+  .text-menu[data-ready='false']::before {
+    animation: text-menu-looking-still 1ms linear 0.25s forwards;
+  }
+}
+@keyframes text-menu-looking-still {
+  to {
+    opacity: 0.6;
+  }
+}

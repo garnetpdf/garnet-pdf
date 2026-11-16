@@ -68,7 +68,8 @@ function pdfDate(date: Date): string {
  * operation open (getJournal then fails with "Can't undo/redo during an operation"), so the objects are written here.
  */
 function fileSpec(pdf: mupdf.PDFDocument, name: string, mime: string | undefined, bytes: Uint8Array): mupdf.PDFObject {
-  const now = pdfDate(new Date());
+  // The call's own time (see the stuck-call guard): the same when the change is made again in a fresh worker.
+  const now = pdfDate(new Date(Date.now()));
   const params = pdf.newDictionary();
   params.put('Size', bytes.byteLength);
   params.put('CreationDate', pdf.newString(now));

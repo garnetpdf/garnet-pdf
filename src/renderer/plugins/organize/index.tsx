@@ -6,9 +6,15 @@ import { definePlugin } from '../../plugin-host/types';
 import { useApp } from '../../store';
 import { OrganizeGrid } from './Grid';
 import { deletePages, duplicatePages, reversePages, rotatePages } from './commands';
+import { QuestionDialog } from './confirm';
+import { usePageTabDrops } from './drag';
+import { keepFingerprintsOf } from './fingerprints';
+import { followPages } from './follow';
+import { watchOpenDocuments } from './open-documents';
 import { refreshOutline, setPageContext } from './pageActions';
 import { requestTool } from './requests';
 import { useOrganize } from './state';
+import { keepThumbsOf } from './thumbs';
 import './organize.css';
 
 /** The viewer area of the shell, where the grid is shown while the Organize mode is on. */
@@ -52,9 +58,17 @@ function OrganizeRoot() {
     const state = useOrganize.getState();
     const prune = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => open.has(id)));
     useOrganize.setState({ selection: prune(state.selection), fingerprints: prune(state.fingerprints) });
+    keepFingerprintsOf(open);
+    keepThumbsOf(open);
   }, [docIds]);
-  if (mode !== 'Organize' || !tab || !container) return null;
-  return createPortal(<OrganizeGrid key={tab.info.docId} tab={tab} />, container);
+  // Pages dragged from the grid or from the thumbnail sidebar can be dropped on a document tab in every mode.
+  usePageTabDrops();
+  return (
+    <>
+      {mode === 'Organize' && tab && container && createPortal(<OrganizeGrid key={tab.info.docId} tab={tab} />, container)}
+      <QuestionDialog />
+    </>
+  );
 }
 
 export default definePlugin({
@@ -64,8 +78,8 @@ export default definePlugin({
   activate(ctx) {
     setPageContext(ctx);
     const commands = [
-      { id: 'organize.rotateLeft', title: 'Rotate pages counterclockwise', icon: RotateCcw, run: () => rotatePages(-90) },
-      { id: 'organize.rotateRight', title: 'Rotate pages clockwise', icon: RotateCw, run: () => rotatePages(90) },
+      { id: 'organize.rotateLeft', title: 'Rotate pages left', icon: RotateCcw, run: () => rotatePages(-90) },
+      { id: 'organize.rotateRight', title: 'Rotate pages right', icon: RotateCw, run: () => rotatePages(90) },
       { id: 'organize.delete', title: 'Delete selected pages', icon: Trash2, run: () => deletePages() },
       { id: 'organize.duplicate', title: 'Duplicate pages', icon: CopyPlus, run: () => duplicatePages() },
       { id: 'organize.reverse', title: 'Reverse page order', icon: ArrowDownUp, run: () => reversePages() },
@@ -87,7 +101,11 @@ export default definePlugin({
     document.body.appendChild(container);
     const root = createRoot(container);
     root.render(<OrganizeRoot />);
+    const stopFollowing = followPages();
+    const stopReporting = watchOpenDocuments();
     return () => {
+      stopFollowing();
+      stopReporting();
       root.unmount();
       container.remove();
       setPageContext(null);

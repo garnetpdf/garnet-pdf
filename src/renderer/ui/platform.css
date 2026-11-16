@@ -14,13 +14,7 @@
 .app.mac .window-controls {
   display: none;
 }
-/* The empty part of the tab strip moves the window, as a title bar does; a tab itself does not. */
-.app.mac .titlebar .tabs {
-  -webkit-app-region: drag;
-}
-.app.mac .titlebar .document-tab {
-  -webkit-app-region: no-drag;
-}
+/* (The empty part of the tab strip moves the window on every system: see .titlebar .tabs in app.css.) */
 
 /* About in a dialog of its own (it is also the last part of Settings, where it has a rule above it). */
 .about-only .about {

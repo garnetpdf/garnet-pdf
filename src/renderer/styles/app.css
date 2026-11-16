@@ -28,8 +28,19 @@
   height: 18px;
   display: block;
 }
-.titlebar button,
+.titlebar button {
+  -webkit-app-region: no-drag;
+}
+/*
+ * The empty part of the tab strip moves the window, as a title bar does; a tab itself does not (it is
+ * pressed, dragged to another place among the tabs, and closed). The strip fills the middle of the bar:
+ * while the whole strip was kept from moving the window, on Windows and Linux only the name at the left
+ * and a thin line above the tabs did, and a person who took the bar by its middle moved nothing.
+ */
 .titlebar .tabs {
+  -webkit-app-region: drag;
+}
+.titlebar .document-tab {
   -webkit-app-region: no-drag;
 }
 .titlebar .tabs {
@@ -145,29 +156,6 @@
   flex: 1;
   padding: 0 12px 12px;
 }
-.thumbnail {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  padding: 10px;
-  margin: 0 0 8px;
-  gap: 7px;
-  border: 1px solid transparent;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.thumbnail canvas {
-  width: 100%;
-  height: auto;
-  background: white;
-  box-shadow: 0 1px 5px #0002;
-  border: 1px solid var(--border);
-}
-.thumbnail.active {
-  background: var(--select-soft);
-  border-color: var(--select);
-  color: var(--select);
-}
 .viewer {
   position: relative;
   flex: 1;
@@ -198,6 +186,12 @@
   display: flex;
   justify-content: center;
   align-items: center;
+}
+/* A page with an open editor (a text edit box, a comment being written) lies above the layers of the other
+   pages (edit overlay 8 to text box 13), so a box that grows past its page keeps its Apply bar within reach;
+   it stays under the find bar (20). */
+.page-placeholder:has(.text-edit-layer, .annot-text-editor) {
+  z-index: 19;
 }
 .page-inner {
   position: relative;
@@ -349,8 +343,11 @@
   flex: 1;
   min-width: 0;
 }
-.findbar input {
+.findbar > input {
   width: 190px;
+}
+.findbar > .muted {
+  white-space: nowrap;
 }
 .findbar label {
   display: flex;

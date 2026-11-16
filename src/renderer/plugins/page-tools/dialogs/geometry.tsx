@@ -20,6 +20,7 @@ import {
   type Unit,
 } from '../fields';
 import type { DialogProps } from './structure';
+import { NotShownMark } from '../../../viewer/PageNotShown';
 
 function useBusy() {
   const [busy, setBusy] = useState(false);
@@ -125,6 +126,7 @@ export function CropDialog({ tab, close }: DialogProps) {
           <div className="pt-preview" aria-label="Crop preview">
             <div className="pt-preview-frame" style={{ width: Math.round(page.width * scale), height: Math.round(page.height * scale) }}>
               <PixelCanvas image={image} label={`Page ${page.index + 1}`} />
+              <NotShownMark docId={tab.info.docId} pageId={page.id} />
               <div
                 className="pt-crop-box"
                 style={{

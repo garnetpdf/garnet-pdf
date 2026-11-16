@@ -16,6 +16,7 @@ import type {
   RGB,
 } from './types';
 import { FILL_SIGN_KINDS } from './types';
+import { fillRandom } from '../../chance';
 
 export const FILL_SIGN_KEY = 'GarnetFillSign';
 export const FLAG_HIDDEN = 2;
@@ -88,10 +89,9 @@ function dateOf(read: () => Date): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** Unique /NM value; getRandomValues works in every worker context (randomUUID needs a secure one). */
+/** Unique /NM value: from the call's seed when it has one, so a change made again names it the same way. */
 export function uniqueName(): string {
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
+  const bytes = fillRandom(new Uint8Array(12));
   return `garnet-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
@@ -315,7 +315,9 @@ export function createAnnot(
     if (spec.contents !== undefined) annot.setContents(spec.contents);
     if (spec.author && safe(() => annot.hasAuthor(), false)) annot.setAuthor(spec.author);
     if (spec.subject && safe(() => annot.hasSubject(), false)) annot.setSubject(spec.subject);
-    const now = new Date();
+    // Dates come from Date.now(), which during a call tells the call's own time: a change made again in a fresh
+    // worker (see the stuck-call guard) gets the same dates. `new Date()` alone would read the clock.
+    const now = new Date(Date.now());
     annot.setCreationDate(now);
     annot.setModificationDate(now);
     stampMeta(annot, pdf, spec);
@@ -343,7 +345,7 @@ export function patchAnnot(annot: mupdf.PDFAnnotation, patch: AnnotPatch) {
     annot.setSubject(patch.subject);
   if (patch.isOpen !== undefined && safe(() => annot.hasOpen(), false))
     annot.setIsOpen(patch.isOpen);
-  annot.setModificationDate(new Date());
+  annot.setModificationDate(new Date(Date.now()));
   annot.update();
 }
 
@@ -382,7 +384,7 @@ export function transformAnnot(annot: mupdf.PDFAnnotation, m: Matrix) {
       if (callout && callout.length) annot.setCalloutLine(callout.map((p) => T(p)));
     }
   } else throw new Error('This comment cannot be moved.');
-  annot.setModificationDate(new Date());
+  annot.setModificationDate(new Date(Date.now()));
   annot.update();
 }
 
@@ -408,7 +410,7 @@ export function addReply(
   obj.put('RT', pdf.newName('R'));
   // A reply is shown in its parent's thread, never drawn on the page or printed.
   reply.setFlags(FLAG_NO_VIEW | FLAG_NO_ZOOM | FLAG_NO_ROTATE);
-  const now = new Date();
+  const now = new Date(Date.now());
   reply.setCreationDate(now);
   reply.setModificationDate(now);
   obj.put('NM', pdf.newString(uniqueName()));

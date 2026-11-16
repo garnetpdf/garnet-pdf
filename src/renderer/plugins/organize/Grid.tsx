@@ -2,7 +2,7 @@
  * The Organize grid: page thumbnails with multi-select, drag-and-drop reordering, file drops,
  * keyboard control and a context menu. It is shown over the viewer while the Organize mode is on.
  */
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   ClipboardPaste,
   Copy,
@@ -28,25 +28,25 @@ import {
   duplicatePages,
   insertBlankAt,
   movePages,
+  nudgePages,
   openInView,
   pastePages,
   rotatePages,
 } from './commands';
-import { copyPagesTo, insertFiles, notify, pageClipboard, pageContext, plural, readDroppedFiles, tabByDocId } from './pageActions';
+import { PAGE_MIME, acceptsDrop, beginPageDrag, draggedPages, droppedPages, edgeScroller, endPageDrag, usePageDrag } from './drag';
+import { wantFingerprints } from './fingerprints';
+import { MenuKeys } from './menu';
+import { copyPagesTo, insertFiles, notify, pageClipboard, plural, readDroppedFiles } from './pageActions';
 import { requestTool } from './requests';
-import { MAX_THUMB, MIN_THUMB, selectedInOrder, useOrganize, type DocSelection } from './state';
+import { clickSelection } from './selection';
+import { MAX_THUMB, MIN_THUMB, shownSelection, useOrganize, type DocSelection } from './state';
 import { bucketFor, cachedThumb, renderThumb, thumbBox, thumbKey } from './thumbs';
+import { NotShownMark } from '../../viewer/PageNotShown';
+import { usePageBlocked } from '../../viewer/not-shown-store';
 
-export const PAGE_MIME = 'application/x-garnet-pages';
 const GAP = 18;
 const TILE_PAD = 8;
 const EMPTY: DocSelection = { ids: [] };
-
-/** The pages being dragged (dataTransfer contents are unreadable during dragover). */
-let dragging: { docId: string; ids: PageId[] } | null = null;
-export function draggedPages() {
-  return dragging;
-}
 
 interface DropMark {
   index: number;
@@ -61,6 +61,7 @@ function Tile({
   fingerprint,
   selected,
   focused,
+  dragged,
   width,
   bucket,
   root,
@@ -70,6 +71,7 @@ function Tile({
   fingerprint: string | undefined;
   selected: boolean;
   focused: boolean;
+  dragged: boolean;
   width: number;
   bucket: number;
   root: HTMLElement | null;
@@ -79,8 +81,10 @@ function Tile({
   const painted = useRef('');
   const box = thumbBox(width);
   const fit = Math.min(box.w / page.width, box.h / page.height);
+  // A page the engine gave up on shows the calm placeholder instead of a picture, until Try again.
+  const blocked = usePageBlocked(docId, page.id);
   useEffect(() => {
-    if (!fingerprint || !ref.current) return;
+    if (!fingerprint || !ref.current || blocked) return;
     const key = thumbKey(docId, fingerprint, bucket);
     if (painted.current === key) return;
     const draw = (bitmap: ImageBitmap) => {
@@ -102,7 +106,7 @@ function Tile({
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         observer.disconnect();
-        void renderThumb(docId, page.id, page, bucket, key, abort.signal)
+        void renderThumb(docId, page.id, page, bucket, fingerprint, abort.signal)
           .then((bitmap) => {
             if (bitmap && !abort.signal.aborted) draw(bitmap);
           })
@@ -115,12 +119,13 @@ function Tile({
       observer.disconnect();
       abort.abort();
     };
-  }, [docId, page, fingerprint, bucket, root]);
+    // The page's own values, not the object: every change of the document brings new page objects.
+  }, [docId, page.id, page.width, page.height, fingerprint, bucket, root, blocked]);
   const showLabel = page.label && page.label !== String(page.index + 1);
   return (
     <div
       ref={ref}
-      className={`organize-tile${selected ? ' selected' : ''}`}
+      className={`organize-tile${selected ? ' selected' : ''}${dragged ? ' dragged' : ''}`}
       role="option"
       aria-selected={selected}
       aria-label={`Page ${page.index + 1}${showLabel ? `, labelled ${page.label}` : ''}`}
@@ -134,15 +139,16 @@ function Tile({
       <div className="organize-thumb" style={{ height: box.h }}>
         <div className="organize-paper" style={{ width: Math.round(page.width * fit), height: Math.round(page.height * fit) }}>
           <canvas ref={canvas} />
+          <NotShownMark docId={docId} pageId={page.id} />
         </div>
         <div className="organize-tile-actions">
-          <button type="button" tabIndex={-1} data-action="rotate-left" aria-label="Rotate counterclockwise" title="Rotate counterclockwise">
+          <button type="button" tabIndex={-1} data-action="rotate-left" aria-label="Rotate this page left" title="Rotate this page left">
             <RotateCcw size={14} />
           </button>
-          <button type="button" tabIndex={-1} data-action="rotate-right" aria-label="Rotate clockwise" title="Rotate clockwise">
+          <button type="button" tabIndex={-1} data-action="rotate-right" aria-label="Rotate this page right" title="Rotate this page right">
             <RotateCw size={14} />
           </button>
-          <button type="button" tabIndex={-1} data-action="delete" aria-label="Delete page" title="Delete page">
+          <button type="button" tabIndex={-1} data-action="delete" aria-label="Delete this page" title="Delete this page">
             <Trash2 size={14} />
           </button>
         </div>
@@ -154,7 +160,25 @@ function Tile({
     </div>
   );
 }
-const MemoTile = memo(Tile);
+/** A tile is drawn again by React only when something it shows changed, not on every change of the document. */
+const MemoTile = memo(
+  Tile,
+  (a, b) =>
+    a.docId === b.docId &&
+    a.fingerprint === b.fingerprint &&
+    a.selected === b.selected &&
+    a.focused === b.focused &&
+    a.dragged === b.dragged &&
+    a.width === b.width &&
+    a.bucket === b.bucket &&
+    a.root === b.root &&
+    a.page.id === b.page.id &&
+    a.page.index === b.page.index &&
+    a.page.width === b.page.width &&
+    a.page.height === b.page.height &&
+    a.page.rotation === b.page.rotation &&
+    a.page.label === b.page.label,
+);
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
@@ -168,27 +192,28 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
   const fingerprints = useOrganize((s) => s.fingerprints[docId]);
   const renders = useOrganize((s) => s.renders);
   const lastOpMs = useOrganize((s) => s.lastOpMs);
+  const drag = usePageDrag();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(1);
   const [mark, setMark] = useState<DropMark | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; at: number } | null>(null);
   const bucket = bucketFor(width, window.devicePixelRatio || 1);
-  const chosen = useMemo(() => new Set(selection.ids), [selection.ids]);
-  const focusId = selection.focus ?? pages[tab.page]?.id;
-  const selected = selectedInOrder(docId, pages);
+  // What the commands act on is what is shown as selected: the picked pages, or the page in view when
+  // none is picked (so a toolbar button never changes a page that is not marked).
+  const viewed = Math.max(0, Math.min(tab.page, pages.length - 1));
+  const selected = useMemo(() => shownSelection(selection, pages, viewed), [selection, pages, viewed]);
+  const chosen = useMemo(() => new Set(selected), [selected]);
+  const dragged = useMemo(() => new Set(drag?.docId === docId ? drag.ids : []), [drag, docId]);
+  const focusId = selection.ids.length && selection.focus !== undefined && pages.some((p) => p.id === selection.focus) ? selection.focus : pages[viewed]?.id;
 
   useEffect(() => {
-    let live = true;
-    void pageContext()
-      .engine.call('pages.fingerprints', { docId, pageIds: pages.map((p) => p.id) }, { priority: 150 })
-      .then((values) => {
-        if (live) useOrganize.getState().setFingerprints(docId, values);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
+    wantFingerprints(
+      docId,
+      tab.info.revision,
+      pages.map((p) => p.id),
+      150,
+    );
     // Page ids and content change only with a new revision.
   }, [docId, tab.info.revision]);
 
@@ -206,9 +231,15 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
   useEffect(() => {
     // After a toolbar command, keyboard control (Delete, arrows, Ctrl+Z) stays on the pages.
     const active = document.activeElement as HTMLElement | null;
-    if (document.querySelector('[role=dialog]') || active?.closest('.organize-grid')) return;
+    if (document.querySelector('[role=dialog]')) return;
+    const target = grid.current?.querySelector<HTMLElement>(`[data-page-id="${focusId}"]`);
+    if (active?.closest('.organize-grid')) {
+      // The keyboard is on another page than the selection now points at (after Undo, say): it follows.
+      if (active !== target && active.dataset.pageId !== undefined) target?.focus({ preventScroll: true });
+      return;
+    }
     if (active && active !== document.body && !active.closest('.context-toolbar')) return;
-    grid.current?.querySelector<HTMLElement>(`[data-page-id="${focusId}"]`)?.focus({ preventScroll: true });
+    target?.focus({ preventScroll: true });
   }, [pages, focusId]);
 
   useEffect(() => {
@@ -258,17 +289,8 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
       else if (action === 'delete') void deletePages([page.id]);
       return;
     }
+    select(clickSelection(pages, selection, selected, page.id, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey }));
     goTo(page.index);
-    if (e.shiftKey) {
-      const anchor = indexOf(selection.anchor) >= 0 ? indexOf(selection.anchor) : page.index;
-      const [a, b] = anchor < page.index ? [anchor, page.index] : [page.index, anchor];
-      const range = pages.slice(a, b + 1).map((p) => p.id);
-      const ids = e.ctrlKey || e.metaKey ? [...new Set([...selection.ids, ...range])] : range;
-      select({ ids, anchor: pages[anchor].id, focus: page.id });
-    } else if (e.ctrlKey || e.metaKey) {
-      const ids = chosen.has(page.id) ? selection.ids.filter((id) => id !== page.id) : [...selection.ids, page.id];
-      select({ ids, anchor: page.id, focus: page.id });
-    } else select({ ids: [page.id], anchor: page.id, focus: page.id });
     tile?.focus({ preventScroll: true });
   };
 
@@ -280,11 +302,15 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const page = pageOf(tileOf(e.target));
+    // The menu is kept inside the window, also when it is opened near the right or bottom edge.
+    const x = Math.min(e.clientX, window.innerWidth - 300);
+    const y = Math.min(e.clientY, window.innerHeight - 360);
     if (page) {
       if (!chosen.has(page.id)) select({ ids: [page.id], anchor: page.id, focus: page.id });
+      else if (!selection.ids.length) select({ ids: selected, anchor: page.id, focus: page.id });
       goTo(page.index);
-      setMenu({ x: e.clientX, y: Math.min(e.clientY, window.innerHeight - 360), at: page.index + 1 });
-    } else setMenu({ x: e.clientX, y: Math.min(e.clientY, window.innerHeight - 360), at: pages.length });
+      setMenu({ x, y, at: page.index + 1 });
+    } else setMenu({ x, y, at: pages.length });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -302,11 +328,8 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
       const rows = Math.max(1, Math.floor((scroller?.clientHeight ?? 600) / (thumbBox(width).h + 40)));
       const delta = key in step ? step[key] : key === 'PageUp' ? -columns * rows : key === 'PageDown' ? columns * rows : 0;
       if (e.altKey && key in step) {
-        const ids = selected.length ? selected : [pages[current].id];
-        const indices = ids.map(indexOf);
-        const first = Math.min(...indices), last = Math.max(...indices);
-        const before = delta < 0 ? Math.max(0, first + delta) : Math.min(pages.length, last + 1 + delta);
-        void movePages(docId, ids, before).then(() => focusTile(ids[0]));
+        const ids = selected;
+        void nudgePages(docId, ids, delta).then(() => focusTile(ids[0]));
         return;
       }
       const target = key === 'Home' ? 0 : key === 'End' ? pages.length - 1 : Math.max(0, Math.min(pages.length - 1, current + delta));
@@ -322,8 +345,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
     }
     if (key === ' ' && !ctrl) {
       handled();
-      const id = pages[current].id;
-      select({ ids: chosen.has(id) ? selection.ids.filter((x) => x !== id) : [...selection.ids, id], anchor: id, focus: id });
+      select(clickSelection(pages, selection, selected, pages[current].id, { ctrl: true }));
       return;
     }
     if (ctrl && key.toLowerCase() === 'a') {
@@ -338,7 +360,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
     }
     if ((key === 'Delete' || key === 'Backspace') && !ctrl) {
       handled();
-      void deletePages(selected.length ? selected : [pages[current].id]);
+      void deletePages(selected);
       return;
     }
     if (key === 'Enter') {
@@ -347,7 +369,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
       return;
     }
     if (ctrl && !e.altKey) {
-      const ids = selected.length ? selected : [pages[current].id];
+      const ids = selected;
       const commands: Record<string, () => Promise<unknown>> = {
         c: () => copyPages(ids),
         x: () => cutPages(ids),
@@ -389,7 +411,6 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
     };
   };
 
-  const accepts = (e: DragEvent) => e.dataTransfer.types.includes(PAGE_MIME) || e.dataTransfer.types.includes('Files');
   const onDragStart = (e: DragEvent) => {
     const page = pageOf(tileOf(e.target));
     if (!page) return;
@@ -398,43 +419,50 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
       ids = [page.id];
       select({ ids, anchor: page.id, focus: page.id });
     }
-    dragging = { docId, ids };
-    e.dataTransfer.effectAllowed = 'copyMove';
-    e.dataTransfer.setData(PAGE_MIME, JSON.stringify(dragging));
-    if (ids.length > 1) {
-      const ghost = document.createElement('div');
-      ghost.className = 'organize-drag-ghost';
-      ghost.textContent = plural(ids.length, 'page');
-      document.body.appendChild(ghost);
-      e.dataTransfer.setDragImage(ghost, 16, 16);
-      setTimeout(() => ghost.remove(), 0);
-    }
+    beginPageDrag(e, { docId, ids });
   };
+  // The grid scrolls by itself while something is held near its top or bottom edge.
+  const pointer = useRef({ x: 0, y: 0 });
+  const placeMark = () => {
+    const next = dropAt(pointer.current.x, pointer.current.y);
+    setMark((m) => (m && m.index === next.index && m.x === next.x && m.y === next.y ? m : next));
+  };
+  const latestPlace = useRef(placeMark);
+  latestPlace.current = placeMark;
+  const edge = useMemo(() => (scroller ? edgeScroller(scroller, () => latestPlace.current(), 48) : null), [scroller]);
+  useEffect(() => () => edge?.stop(), [edge]);
+  useEffect(() => {
+    // The drag ended somewhere else or was cancelled with Esc: the drop marker goes away.
+    if (!drag) {
+      edge?.stop();
+      setMark(null);
+    }
+  }, [drag, edge]);
   const onDragOver = (e: DragEvent) => {
-    if (!accepts(e)) return;
+    if (!acceptsDrop(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
-    e.dataTransfer.dropEffect = dragging?.docId === docId ? 'move' : 'copy';
-    const next = dropAt(e.clientX, e.clientY);
-    setMark((m) => (m && m.index === next.index && m.x === next.x && m.y === next.y ? m : next));
-    if (scroller) {
-      const r = scroller.getBoundingClientRect();
-      if (e.clientY < r.top + 48) scroller.scrollBy(0, -16);
-      else if (e.clientY > r.bottom - 48) scroller.scrollBy(0, 16);
-    }
+    e.dataTransfer.dropEffect = e.dataTransfer.types.includes(PAGE_MIME) && draggedPages()?.docId === docId ? 'move' : 'copy';
+    pointer.current = { x: e.clientX, y: e.clientY };
+    placeMark();
+    edge?.at(e.clientY);
   };
   const onDragLeave = (e: DragEvent) => {
-    if (!scroller || !(e.relatedTarget instanceof Node) || !scroller.contains(e.relatedTarget)) setMark(null);
+    if (!scroller || !(e.relatedTarget instanceof Node) || !scroller.contains(e.relatedTarget)) {
+      edge?.stop();
+      setMark(null);
+    }
   };
   const onDrop = (e: DragEvent) => {
-    if (!accepts(e)) return;
+    if (!acceptsDrop(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     const at = mark?.index ?? dropAt(e.clientX, e.clientY).index;
+    edge?.stop();
     setMark(null);
     const files = Array.from(e.dataTransfer.files);
-    const payload = e.dataTransfer.types.includes(PAGE_MIME) ? dragging : null;
-    dragging = null;
+    const payload = droppedPages(e.dataTransfer);
+    endPageDrag();
     if (payload) {
       if (payload.docId === docId) void movePages(docId, payload.ids, at);
       else void copyPagesTo(payload.docId, payload.ids, docId, at).then((n) => n && notify(`Copied ${plural(n, 'page')}.`));
@@ -443,60 +471,20 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
     if (files.length) void readDroppedFiles(files).then((list) => insertFiles(docId, at, list));
   };
 
-  // Dropping pages on another document's tab copies them to the end of that document.
-  useEffect(() => {
-    const tabAt = (target: EventTarget | null) => (target as HTMLElement | null)?.closest?.<HTMLElement>('.document-tab') ?? null;
-    const docFor = (el: HTMLElement) => {
-      const index = Array.from(document.querySelectorAll('.document-tab')).indexOf(el);
-      return useApp.getState().tabs[index]?.info.docId;
-    };
-    const clear = () => document.querySelectorAll('.organize-tab-target').forEach((el) => el.classList.remove('organize-tab-target'));
-    const over = (e: globalThis.DragEvent) => {
-      const el = tabAt(e.target);
-      if (!el || !dragging || !e.dataTransfer?.types.includes(PAGE_MIME)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const target = docFor(el);
-      e.dataTransfer.dropEffect = target && target !== dragging.docId ? 'copy' : 'none';
-      if (target && target !== dragging.docId) el.classList.add('organize-tab-target');
-    };
-    const leave = (e: globalThis.DragEvent) => {
-      const el = tabAt(e.target);
-      if (el && !(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) el.classList.remove('organize-tab-target');
-    };
-    const drop = (e: globalThis.DragEvent) => {
-      const el = tabAt(e.target);
-      if (!el || !dragging || !e.dataTransfer?.types.includes(PAGE_MIME)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      clear();
-      const payload = dragging;
-      dragging = null;
-      const target = docFor(el);
-      const targetTab = target ? tabByDocId(target) : undefined;
-      if (!targetTab || target === payload.docId) return;
-      void copyPagesTo(payload.docId, payload.ids, targetTab.info.docId, targetTab.info.pageCount).then(
-        (n) => n && notify(`Copied ${plural(n, 'page')} to the end of ${targetTab.file.name}.`),
-      );
-    };
-    const end = () => {
-      dragging = null;
-      clear();
-      setMark(null);
-    };
-    document.addEventListener('dragover', over, true);
-    document.addEventListener('dragleave', leave, true);
-    document.addEventListener('drop', drop, true);
-    document.addEventListener('dragend', end, true);
-    return () => {
-      document.removeEventListener('dragover', over, true);
-      document.removeEventListener('dragleave', leave, true);
-      document.removeEventListener('drop', drop, true);
-      document.removeEventListener('dragend', end, true);
-    };
+  // When a menu closes, the keyboard goes back to the page it was opened on. One function for the whole
+  // life of the grid: the menu puts the keyboard on its first item whenever it is given a new one, and
+  // the grid is drawn again while the menu is open (thumbnails arriving).
+  const focusNow = useRef(focusId);
+  focusNow.current = focusId;
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if ((!active || active === document.body || !active.isConnected) && !document.querySelector('[role=dialog]'))
+        grid.current?.querySelector<HTMLElement>(`[data-page-id="${focusNow.current}"]`)?.focus({ preventScroll: true });
+    });
   }, []);
-
-  const menuIds = selected.length ? selected : focusId !== undefined ? [focusId] : [];
+  const menuIds = selected;
   const clip = pageClipboard();
   return (
     <div
@@ -508,7 +496,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
     >
       <div className="organize-bar">
         <span className="organize-count" aria-live="polite">
-          {selected.length ? `${plural(selected.length, 'page')} selected of ${pages.length.toLocaleString()}` : plural(pages.length, 'page')}
+          {selection.ids.length && selected.length ? `${plural(selected.length, 'page')} selected of ${pages.length.toLocaleString()}` : plural(pages.length, 'page')}
         </span>
         <span className="organize-hint">Drag to reorder · drop PDFs or images to insert · double-click to open</span>
         <div className="organize-size">
@@ -552,6 +540,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
               fingerprint={fingerprints?.[page.id]}
               selected={chosen.has(page.id)}
               focused={page.id === focusId}
+              dragged={dragged.has(page.id)}
               width={width}
               bucket={bucket}
               root={scroller}
@@ -561,12 +550,13 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
         </div>
       </div>
       {menu && (
-        <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+        <ContextMenu x={menu.x} y={menu.y} onClose={closeMenu}>
+          <MenuKeys>
           {(
             [
               ['Open in View', Eye, 'Enter', () => openInView(docId, Math.max(0, menu.at - 1)), menuIds.length === 1],
-              ['Rotate clockwise', RotateCw, 'Ctrl+R', () => rotatePages(90, menuIds), menuIds.length > 0],
-              ['Rotate counterclockwise', RotateCcw, 'Ctrl+Shift+R', () => rotatePages(-90, menuIds), menuIds.length > 0],
+              ['Rotate right', RotateCw, 'Ctrl+R', () => rotatePages(90, menuIds), menuIds.length > 0],
+              ['Rotate left', RotateCcw, 'Ctrl+Shift+R', () => rotatePages(-90, menuIds), menuIds.length > 0],
               ['Duplicate', CopyPlus, 'Ctrl+D', () => duplicatePages(menuIds), menuIds.length > 0],
               ['Copy', Copy, 'Ctrl+C', () => copyPages(menuIds), menuIds.length > 0],
               ['Cut', Scissors, 'Ctrl+X', () => cutPages(menuIds), menuIds.length > 0],
@@ -582,7 +572,9 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
               role="menuitem"
               disabled={!enabled}
               onClick={() => {
-                setMenu(null);
+                // The keyboard goes back to the page at once, as in the page list beside View.
+                if (focusNow.current !== undefined) focusTile(focusNow.current);
+                closeMenu();
                 void run();
               }}
             >
@@ -591,6 +583,7 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
               {shortcut && <span className="shortcut">{shortcut}</span>}
             </button>
           ))}
+          </MenuKeys>
         </ContextMenu>
       )}
     </div>

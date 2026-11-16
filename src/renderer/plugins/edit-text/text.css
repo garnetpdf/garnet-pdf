@@ -1,3 +1,139 @@
+/* The fonts that come with the application, under names of their own. The edit box falls back on them when
+   a font of the document cannot be shown or lacks a letter that was typed, so what is on screen while
+   typing is set in the font the applied text will get. They are loaded from the application itself, only
+   when a paragraph needs them. */
+@font-face {
+  font-family: 'Garnet Carlito';
+  src: url('../../../../resources/fonts/Carlito-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Carlito';
+  src: url('../../../../resources/fonts/Carlito-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Carlito';
+  src: url('../../../../resources/fonts/Carlito-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Carlito';
+  src: url('../../../../resources/fonts/Carlito-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Caladea';
+  src: url('../../../../resources/fonts/Caladea-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Caladea';
+  src: url('../../../../resources/fonts/Caladea-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Caladea';
+  src: url('../../../../resources/fonts/Caladea-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Caladea';
+  src: url('../../../../resources/fonts/Caladea-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Sans';
+  src: url('../../../../resources/fonts/LiberationSans-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Sans';
+  src: url('../../../../resources/fonts/LiberationSans-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Sans';
+  src: url('../../../../resources/fonts/LiberationSans-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Sans';
+  src: url('../../../../resources/fonts/LiberationSans-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Serif';
+  src: url('../../../../resources/fonts/LiberationSerif-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Serif';
+  src: url('../../../../resources/fonts/LiberationSerif-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Serif';
+  src: url('../../../../resources/fonts/LiberationSerif-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Serif';
+  src: url('../../../../resources/fonts/LiberationSerif-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Mono';
+  src: url('../../../../resources/fonts/LiberationMono-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Mono';
+  src: url('../../../../resources/fonts/LiberationMono-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Liberation Mono';
+  src: url('../../../../resources/fonts/LiberationMono-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Liberation Mono';
+  src: url('../../../../resources/fonts/LiberationMono-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Garnet Noto Naskh Arabic';
+  src: url('../../../../resources/fonts/NotoNaskhArabic-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Garnet Noto Naskh Arabic';
+  src: url('../../../../resources/fonts/NotoNaskhArabic-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
 .text-edit-layer {
   position: absolute;
   inset: 0;
@@ -11,14 +147,38 @@
   height: 100%;
   pointer-events: none;
 }
-.text-edit-frame {
+/* While a paragraph is open in the edit box, the host's own frame around it (handles, turn handle) stays
+   hidden: it marked the old size of the paragraph inside a box that grows, and the edit box has its own
+   handles for moving and for the width. */
+.edit-overlay:has(> .text-edit-layer) > .selection-frame,
+.edit-overlay:has(> .text-edit-layer) > .item-outline {
+  display: none;
+}
+/* A point of the page that turns with it. The edit box hangs on it by its start, its end or its middle
+   (justify-content), so a box that grows along its line keeps that point where it is. */
+.text-edit-anchor {
   position: absolute;
+  display: flex;
+  align-items: flex-start;
+  width: 0;
+  height: 0;
+  direction: ltr;
+  pointer-events: none;
+}
+.text-edit-frame {
+  position: relative;
+  flex: none;
   box-sizing: content-box;
   border: 1px solid var(--select);
   outline: 2px solid var(--surface-raised);
   background: transparent;
   pointer-events: auto;
   cursor: text;
+}
+/* As wide as its text, up to the room the line has (max-width, set by the plugin); then it wraps. */
+.text-edit-frame[data-grows='true'] {
+  width: max-content;
+  min-width: 25px;
 }
 .text-editor {
   outline: 0;
@@ -32,13 +192,39 @@
 .text-editor::selection {
   background: var(--select-soft);
 }
-.text-edit-actions {
+/* Apply and Cancel: placed by the plugin where they cover no text (bar-placement.ts). */
+.text-edit-bar {
   position: absolute;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
-  top: 100%;
-  margin-top: 5px;
-  inset-inline-start: 0;
+  pointer-events: auto;
+  z-index: 13;
+  /* The bar is part of the application, not of the document. Wherever it is put (beside the edit box, docked
+     in the toolbar, or inside an element that carries a paragraph's own look) it takes none of that look:
+     every property a child takes from its parent is set here. In 0.3.x the bar sat inside the edit box and
+     took the paragraph's colour: black labels on the dark bar, white on white for a light paragraph. */
+  color: var(--text);
+  font:
+    400 12px/normal Inter,
+    sans-serif;
+  font-variant: normal;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: start;
+  text-indent: 0;
+  text-transform: none;
+  text-shadow: none;
+  white-space: normal;
+  writing-mode: horizontal-tb;
+  -webkit-text-stroke: 0;
+  cursor: default;
+}
+.text-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -58,20 +244,68 @@
     12px Inter,
     sans-serif;
 }
+/* The upright strip: the same three things one under the other, signs only, for a narrow margin. */
+.text-edit-bar[data-layout='column'] .text-edit-actions {
+  flex-direction: column;
+  gap: 2px;
+}
+.text-edit-bar[data-layout='column'] .text-edit-actions button {
+  width: 28px;
+  padding: 2px;
+}
+.text-edit-bar[data-layout='column'] .text-edit-label {
+  display: none;
+}
+.text-edit-bar[data-layout='column'] .text-move-grip {
+  width: 28px;
+  height: 22px;
+}
+/* Docked in the toolbar above the page (when the text fills the window and no place on the sheet is free):
+   part of the strip, so it covers nothing. The handle for dragging the paragraph has no use up there. */
+.text-edit-dock {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.text-edit-bar[data-slot='docked'] {
+  position: static;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.text-edit-bar[data-slot='docked'] .text-edit-actions {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.text-edit-bar[data-slot='docked'] .text-move-grip {
+  display: none;
+}
+.text-edit-bar[data-slot='docked'] .text-edit-notice {
+  max-width: 320px;
+  padding: 2px 8px;
+  box-shadow: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .text-edit-notice {
-  position: absolute;
-  top: 100%;
-  margin-top: 40px;
-  inset-inline-start: 0;
   max-width: 280px;
   padding: 6px 8px;
   color: var(--text);
   background: var(--warning-bg);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
   font:
     12px/1.35 Inter,
     sans-serif;
-  z-index: 13;
+  letter-spacing: normal;
+  text-align: start;
+  /* A sentence of the application, in English: read from left to right also beside right-to-left text,
+     where the bar mirrors (its full stop went to the wrong end). */
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 /* Outside the box, so it never sits on the last letters of a line. */
 .text-width-grip {
@@ -86,21 +320,20 @@
   cursor: ew-resize;
   touch-action: none;
 }
+/* The handle to drag the paragraph by: first thing in the bar, so it hides no text either. */
 .text-move-grip {
-  position: absolute;
-  inset-inline-start: 0;
-  top: -26px;
-  width: 26px;
-  height: 24px;
+  width: 24px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--select);
   border-radius: 4px;
-  background: var(--surface-raised);
   color: var(--select);
   cursor: move;
   touch-action: none;
+}
+.text-move-grip:hover {
+  background: var(--select-soft);
 }
 .text-inspector {
   display: grid;

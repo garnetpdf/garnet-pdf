@@ -81,7 +81,7 @@ export function usePageScope(tab: Tab, options: { preferred?: ScopeMode; label?:
   const selected = useMemo(() => selectedInOrder(tab.info.docId, pages), [tab.info.docId, pages]);
   const allowAll = options.allowAll ?? true;
   const [mode, setMode] = useState<ScopeMode>(
-    options.preferred ?? (selected.length > 1 ? 'selected' : allowAll ? 'all' : 'current'),
+    (options.preferred === 'selected' && !selected.length ? undefined : options.preferred) ?? (selected.length > 1 ? 'selected' : allowAll ? 'all' : 'current'),
   );
   const [range, setRange] = useState(() => {
     const indices = selected.map((id) => pages.findIndex((p) => p.id === id)).filter((i) => i >= 0);

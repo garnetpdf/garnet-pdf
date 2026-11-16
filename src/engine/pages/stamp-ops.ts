@@ -41,6 +41,40 @@ async function prepareFonts(spec: StampSpec): Promise<FontBook> {
   }
 }
 
+/**
+ * Draws the stamped copy of the page, then the comments and form fields of the open document's page
+ * on top, the way every viewer draws them, so the preview is what the result will look like. (The
+ * copy holds the page content only: copying comments and fields along would pull in the rest of the
+ * document.) If the comments cannot be drawn, the preview still shows the page and the stamp.
+ */
+function drawPreview(stamped: mupdf.PDFPage, openPage: () => mupdf.PDFPage, matrix: mupdf.Matrix): mupdf.Pixmap {
+  const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, mupdf.Rect.transform(stamped.getBounds(), matrix), false);
+  try {
+    pixmap.clear(255);
+    const device = new mupdf.DrawDevice(mupdf.Matrix.identity, pixmap);
+    try {
+      stamped.runPageContents(device, matrix);
+      let original: mupdf.PDFPage | undefined;
+      try {
+        original = openPage();
+        original.runPageAnnots(device, matrix);
+        original.runPageWidgets(device, matrix);
+      } catch {
+        /* The page and the stamp are drawn; the comments are left out. */
+      } finally {
+        original?.destroy();
+      }
+      device.close();
+    } finally {
+      device.destroy();
+    }
+    return pixmap;
+  } catch (error) {
+    pixmap.destroy();
+    throw error;
+  }
+}
+
 export const stampOps = {
   'pages.stamp': async (ctx: EngineContext, args: DocArg & { pageIds?: PageId[]; spec: StampSpec; replaceId?: string }) => {
     validateSpec(args.spec);
@@ -91,7 +125,7 @@ export const stampOps = {
       applyStamp(scratch, [0], args.spec, { labels: [labels[index] ?? String(index + 1)], fonts: book, numbering: { position, count } }, 'preview');
       const page = scratch.loadPage(0);
       try {
-        const pixmap = page.toPixmap(mupdf.Matrix.scale(args.scale, args.scale), mupdf.ColorSpace.DeviceRGB, false, true);
+        const pixmap = drawPreview(page, () => pdf.loadPage(index), mupdf.Matrix.scale(args.scale, args.scale));
         try {
           const width = pixmap.getWidth(), height = pixmap.getHeight(), n = pixmap.getNumberOfComponents();
           const source = pixmap.getPixels();

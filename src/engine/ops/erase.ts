@@ -38,7 +38,11 @@ export const ops = {
     const sourceIndex = ctx.pageIndex(args.docId, args.pageId);
     const all = ctx.pages(args.docId);
     const source = all[sourceIndex];
-    const targets = args.scope === 'all' ? all.filter((info) => sameSize(info, source)) : [source];
+    // A page of the same size that the engine gave up on is left out (the user is told), never run again.
+    const targets =
+      args.scope === 'all'
+        ? all.filter((info) => sameSize(info, source) && (info.id === source.id || !ctx.skipBlocked(args.docId, info.index)))
+        : [source];
     const waiting = targets.filter((info) => {
       const page = pdf.loadPage(info.index);
       try {

@@ -19,6 +19,11 @@ files:
 extraResources:
   - from: resources/fonts
     to: fonts
+  # the spelling dictionaries. At start they are copied into the profile (src/main/spelling.ts), so
+  # that Chromium never fetches one. Their notices are in THIRD-PARTY-NOTICES.txt.
+  - from: resources/dictionaries
+    to: dictionaries
+    filter: ['*.bdic']
   # the licence of the app and the notices of everything it is built with
   - from: LICENSE
     to: LICENSE.txt
@@ -76,7 +81,11 @@ mac:
       arch: [universal]
   category: public.app-category.productivity
   icon: resources/icon.icns
-  artifactName: Garnet-PDF-${version}-mac.${ext}
+  # The name of a test build. scripts/dist-mac.sh names a signed build "-mac-signed-not-notarised"
+  # and gives the download its real name, Garnet-PDF-<version>-mac, only after Apple has checked it,
+  # Apple's ticket is attached and Gatekeeper accepts it. No way of building can make that name
+  # by itself, so a test build can never be taken for the download.
+  artifactName: Garnet-PDF-${version}-mac-unsigned-test.${ext}
   darkModeSupport: true
   # Signed builds use the hardened runtime with one permission: machine code made while running
   # (JavaScript and the WebAssembly PDF engine). Without a certificate scripts/dist-mac.sh makes a
@@ -119,7 +128,8 @@ dmg:
       y: 190
       type: link
       path: /Applications
-  # scripts/dist-mac.sh signs the disk image and has it checked by Apple when the certificate is there
+  # scripts/dist-mac.sh has the disk image signed when the certificate is there, and sends it to
+  # Apple to be checked in a stage of its own
   sign: false
   writeUpdateInfo: false
 linux:

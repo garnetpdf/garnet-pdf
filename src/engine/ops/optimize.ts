@@ -53,6 +53,8 @@ export const ops = {
     const usages = new Map<number, ImageUsage>();
     for (let i = 0; i < pages; i++) {
       if (request.cancelled()) throw new Error('CANCELLED');
+      // A page that is too complex to show is left as it is (stuck-call guard).
+      if (ctx.skipBlocked(args.docId, i)) continue;
       collectPageImages(pdf, i, usages);
       request.progress({ type: 'reduceProgress', phase: 'Checking pages', done: i + 1, total: pages });
       await request.yield();

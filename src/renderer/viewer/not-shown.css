@@ -1,0 +1,78 @@
+/* The stand-in for a page that cannot be shown. It lies on the paper, which is white in both themes, so its
+   colours are the paper's own and do not follow the theme. */
+.page-not-shown {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #fff;
+  color: #5a6272;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.45;
+}
+/* Near the top of the page, and kept in sight while a tall page is scrolled through. */
+.page-not-shown-body,
+.page-loading-body {
+  position: sticky;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 64px 16px 24px;
+}
+.page-not-shown p {
+  margin: 0;
+  max-width: 34ch;
+  color: #2c3340;
+}
+.page-not-shown svg {
+  color: #8a92a1;
+  flex-shrink: 0;
+}
+.page-not-shown-retry {
+  border: 1px solid #c9cfda;
+  background: #fff;
+  color: #2c3340;
+  padding: 5px 12px;
+  font-size: 12px;
+}
+.page-not-shown-retry:hover:not(:disabled) {
+  background: #f1f3f7;
+}
+.page-not-shown-retry svg {
+  color: inherit;
+}
+/* On a thumbnail or an Organise tile: in the middle, small, and clicks go through to the tile; only the
+   button takes them. */
+.page-not-shown.small {
+  pointer-events: none;
+}
+.page-not-shown.small {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.page-not-shown.small .page-not-shown-body {
+  position: static;
+  gap: 4px;
+  padding: 4px;
+}
+.page-not-shown.small p {
+  max-width: 100%;
+}
+.page-not-shown.small .page-not-shown-retry {
+  pointer-events: auto;
+  min-height: 20px;
+  padding: 1px 7px;
+  font-size: 10px;
+}
+/* "Loading page 3" sits where the stand-in sits; after a few seconds it says that it is taking longer. */
+.page-inner > .page-loading {
+  display: block;
+}
+.page-loading-body {
+  gap: 6px;
+}

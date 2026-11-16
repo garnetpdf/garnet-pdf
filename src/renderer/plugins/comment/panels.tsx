@@ -165,6 +165,7 @@ function CommentRow({ item, active, replies }: { item: AnnotSummary; active: boo
           <textarea
             aria-label="Comment text"
             dir="auto"
+            spellCheck
             value={text}
             placeholder="Add a comment"
             onChange={(e) => setText(e.target.value)}
@@ -190,7 +191,7 @@ function CommentRow({ item, active, replies }: { item: AnnotSummary; active: boo
               void replyToAnnotation(ref, value);
             }}
           >
-            <input aria-label="Reply to comment" dir="auto" placeholder="Reply" value={reply} onChange={(e) => setReply(e.target.value)} />
+            <input aria-label="Reply to comment" dir="auto" spellCheck placeholder="Reply" value={reply} onChange={(e) => setReply(e.target.value)} />
             <button type="submit" disabled={!reply.trim()}>
               Reply
             </button>
@@ -459,6 +460,7 @@ export function AnnotationInspector({ selection }: { selection: SelectionItem[] 
         <textarea
           aria-label={isText ? 'Text box text' : 'Comment text'}
           dir="auto"
+          spellCheck
           value={contents}
           onChange={(e) => setContents(e.target.value)}
           onBlur={() => {

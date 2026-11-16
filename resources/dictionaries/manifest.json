@@ -1,0 +1,241 @@
+{
+  "electron": "45.3.2",
+  "chromium": "156.0.8078.100",
+  "archive": {
+    "url": "https://github.com/electron/electron/releases/download/v45.3.2/hunspell_dictionaries.zip",
+    "sha256": "7637580e224d8558c45731afb39accc1f599a9400cdbe50e7b6ee1b4be7878ba"
+  },
+  "tree": {
+    "url": "https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries",
+    "revision": "cee14e319bb7603a1157bb4d1e216be64ee82b77"
+  },
+  "languages": [
+    {
+      "code": "en-GB",
+      "name": "English (UK)",
+      "file": "en-GB-10-2.bdic",
+      "bytes": 452008,
+      "sha256": "e014c23d2215f093205343b9b8805e17c8d8e115d314d93fd5ba51eadf05cff2",
+      "source": "SCOWL (Spell Checker Oriented Word Lists), en_GB-ise, http://wordlist.sourceforge.net",
+      "licence": "SCOWL licence (BSD-like), with the notices of the lists it is built from",
+      "texts": [],
+      "readme": {
+        "file": "README_en_GB.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "en-US",
+      "name": "English (US)",
+      "file": "en-US-10-2.bdic",
+      "bytes": 451982,
+      "sha256": "b0d80e6b6c5491879365e176ecbd98074602a663429bcfcfb0a5a8375c051f13",
+      "source": "SCOWL (Spell Checker Oriented Word Lists), en_US, http://wordlist.sourceforge.net",
+      "licence": "SCOWL licence (BSD-like), with the notices of the lists it is built from",
+      "texts": [],
+      "readme": {
+        "file": "README_en_US.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "fr",
+      "name": "French",
+      "file": "fr-FR-3-0.bdic",
+      "bytes": 1074744,
+      "sha256": "6cffc13b549c33d44180a3a7b13943fe0eadfbe80bcdbccc76f67c55c2012968",
+      "source": "Dicollecte, Dictionnaires orthographiques français 4.8, http://www.dicollecte.org",
+      "licence": "Mozilla Public License 2.0",
+      "texts": [
+        "MPL-2.0"
+      ],
+      "readme": {
+        "file": "README_fr_FR.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "de",
+      "name": "German",
+      "file": "de-DE-3-0.bdic",
+      "bytes": 6811094,
+      "sha256": "076a470700dbd0aa62bb8b3d24c34e1340bdfe83cbbcfc035ce972f23c140400",
+      "source": "de_DE_neu word list (new spelling), http://tkltrans.sf.net",
+      "licence": "GNU Lesser General Public License (the notice names no version)",
+      "texts": [
+        "LGPL-2.1",
+        "LGPL-3.0"
+      ],
+      "readme": {
+        "file": "README_de_DE_neu.txt",
+        "encoding": "latin1"
+      }
+    },
+    {
+      "code": "es",
+      "name": "Spanish",
+      "file": "es-ES-3-0.bdic",
+      "bytes": 785066,
+      "sha256": "e6334dcf080aaeca679db70565762a2c296ff5780c1af263530ac7345736bfa9",
+      "source": "Spanish word list and affixes of the Universidad Politécnica de Madrid, MySpell version",
+      "licence": "GNU General Public License (the notice names no version)",
+      "texts": [
+        "GPL-2.0",
+        "GPL-3.0"
+      ],
+      "readme": {
+        "file": "README_es_ES.txt",
+        "encoding": "latin1",
+        "lines": [
+          1,
+          30
+        ]
+      }
+    },
+    {
+      "code": "it",
+      "name": "Italian",
+      "file": "it-IT-3-0.bdic",
+      "bytes": 983219,
+      "sha256": "8b83a0d4bba4cfcd4a4e7ee89b703014a00a5c08e721e568a5c552a732827fff",
+      "source": "Italian dictionary 2.2 for MySpell, http://sourceforge.net/projects/linguistico/",
+      "licence": "GNU General Public License, version 2 or later",
+      "texts": [
+        "GPL-2.0",
+        "GPL-3.0"
+      ],
+      "readme": {
+        "file": "README_it_IT.txt",
+        "encoding": "latin1",
+        "lines": [
+          1,
+          28
+        ],
+        "more": [
+          154,
+          177
+        ]
+      }
+    },
+    {
+      "code": "pt-BR",
+      "name": "Portuguese (Brazil)",
+      "file": "pt-BR-3-0.bdic",
+      "bytes": 3923495,
+      "sha256": "6b2850f5a54994a5204a9a88d4b586e9d4e028a0360b67352b04cffdb2a3e0ea",
+      "source": "br.ispell word list, MySpell version, http://www.ime.usp.br/~ueda/br.ispell/",
+      "licence": "GNU General Public License, version 2",
+      "texts": [
+        "GPL-2.0"
+      ],
+      "readme": {
+        "file": "README_pt_BR.txt",
+        "encoding": "latin1"
+      }
+    },
+    {
+      "code": "pt-PT",
+      "name": "Portuguese (Portugal)",
+      "file": "pt-PT-3-0.bdic",
+      "bytes": 407258,
+      "sha256": "a6dfc3332b15a6cdf06be3f28024f22e40e0467cf0400f8ce9c43cf1af2c3f40",
+      "source": "ispell Portuguese word list of the Universidade do Minho, MySpell version",
+      "licence": "GNU General Public License, version 2",
+      "texts": [
+        "GPL-2.0"
+      ],
+      "readme": {
+        "file": "README_pt_PT.txt",
+        "encoding": "latin1"
+      }
+    },
+    {
+      "code": "nl",
+      "name": "Dutch",
+      "file": "nl-NL-3-0.bdic",
+      "bytes": 1807935,
+      "sha256": "43eea1bd8149c1a24f4388ade6a261a981ca2e786e7df12e606295a8024b150e",
+      "source": "OpenTaal word list 2.10G, http://www.opentaal.org",
+      "licence": "Revised BSD licence, or Creative Commons Attribution 3.0, as the user chooses",
+      "texts": [
+        "BSD-3-Clause-OpenTaal"
+      ],
+      "readme": {
+        "file": "README_nl_NL.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "pl",
+      "name": "Polish",
+      "file": "pl-PL-3-0.bdic",
+      "bytes": 3233589,
+      "sha256": "a04c51759b6e54f01e628dfc6354ca88a0711d8bcefa6a8c0e8baa04156fb92e",
+      "source": "Polish spelling dictionary, http://www.kurnik.org/dictionary/",
+      "licence": "GNU General Public License, GNU Lesser General Public License, Mozilla Public License or Creative Commons ShareAlike 1.0, as the user chooses (the notice names no versions)",
+      "texts": [
+        "GPL-2.0",
+        "GPL-3.0",
+        "LGPL-2.1",
+        "LGPL-3.0",
+        "MPL-1.1"
+      ],
+      "readme": {
+        "file": "README_pl_PL.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "tr",
+      "name": "Turkish",
+      "file": "tr-TR-4-0.bdic",
+      "bytes": 9644083,
+      "sha256": "3085511d86a0a3bc65d970ae98c4f89a48d5405148297a5d48fab3c8c85e7f70",
+      "source": "tr-spell 0.3.2, https://code.google.com/archive/p/tr-spell/",
+      "licence": "GNU General Public License 2.0, GNU Lesser General Public License 2.1 or Mozilla Public License 1.1, as stated by Chromium (README.chromium); the page of the tr-spell project names the Apache License 2.0",
+      "texts": [
+        "GPL-2.0",
+        "LGPL-2.1",
+        "MPL-1.1",
+        "Apache-2.0"
+      ],
+      "readme": {
+        "file": "README_tr.txt",
+        "encoding": "utf8"
+      }
+    },
+    {
+      "code": "ru",
+      "name": "Russian",
+      "file": "ru-RU-3-0.bdic",
+      "bytes": 2309618,
+      "sha256": "92dcc64fb0b0c065b443abf9de6fb58116b2a64c49427d3715fa7536ad1c53b8",
+      "source": "Russian dictionaries for ispell 0.99g5, ftp://scon155.phys.msu.su/pub/russian/ispell/",
+      "licence": "BSD-like licence of the author, printed in the notice",
+      "texts": [],
+      "readme": {
+        "file": "README_ru_RU.txt",
+        "encoding": "koi8-r",
+        "lines": [
+          1,
+          69
+        ]
+      }
+    }
+  ],
+  "notices": {
+    "README.chromium": "9a461fec92db85f1388e4334b6744d0582e0d9f220fbdf8babfe772bd21d790c",
+    "README_en_GB.txt": "0bcf1616b29dee3fbcbef1428b0c3d4d77f6a36cc88b9e130ee65e5382899029",
+    "README_en_US.txt": "168b4c01cb841f766a72f310b065c04d09cff46376c37a81d799593ce751c371",
+    "README_fr_FR.txt": "c22ed899c73989a145655cf7401422a5a682e88da0574e4a8e8c9c1b274b9b60",
+    "README_de_DE_neu.txt": "9ef26e87938c4432ba4854663ba0196124880447a007c87d126fae87fdcade8c",
+    "README_es_ES.txt": "fd1c372edc60847a4c60b5a368864e760e39117adb0a5a80a4bf96a128620f2a",
+    "README_it_IT.txt": "c2b8b4b661fb6e2187a0b083fd3e6898f4f1a470d2885f4170708a5dd932d21c",
+    "README_pt_BR.txt": "36383a89f3f98b5d7b2b7a7620d46ed5867dafb5b1bb2c1c11a15eddb29fdb6a",
+    "README_pt_PT.txt": "167798180368345350a184011c4e73b30f7bbb1ec4cd92fca136e62c2c7a04cf",
+    "README_nl_NL.txt": "9250339bfec3e0aaaf14749e6585d4ae02fdd214d21d2d85af8a78e7f8ed175c",
+    "README_pl_PL.txt": "43c04d543d1c8b92c47373b3627386c16f2f6d80c108a8ebeae8709e7d1e276c",
+    "README_tr.txt": "5d83af1116926e152359c5259993ade5337a4b51d6afc38b53a36831f96b3cab",
+    "README_ru_RU.txt": "ab0a15a2977d17936f8361c0644834aaa286aa0f76ff4a707e9435212b1387b2"
+  }
+}

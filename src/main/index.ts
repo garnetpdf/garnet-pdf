@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { FileStore } from './file-store';
 import { FontStore } from './fonts';
@@ -10,19 +10,23 @@ import { SaveError, saveAtomically } from './atomic-save';
 import { verifyPdf } from './verify-pdf';
 import { assertIpcSender, parseIpcPayload } from './ipc-security';
 import { printPageLayout } from './print-layout';
-import { saveFilesSchema, saveFilesToFolder } from './page-files';
+import { openFiles, registerPageFiles } from './page-files';
 import { registerSignStore } from './ipc/sign-store';
 import { registerP4bIpc } from './ipc/p4b-files';
+import { NOTHING_KNOWN, registerSpellingIpc, Spelling, textMenuData } from './spelling';
+import { updateQuestion } from './updates';
 import { applyMenu } from './menu';
 import { APP_NAME, nameForKeychain, reportedPlatform, windowChrome } from './platform';
 import { smokeEnvironment } from './smoke';
 import { emptyMenuState, WEBSITE, type MenuState } from '../shared/menu';
-import type {
-  FileDescriptor,
-  PrintOptions,
-  PrintRequest,
-  SaveRequest,
-  SmokeResult,
+import {
+  RECOVERY_INTERVAL_MAX,
+  RECOVERY_INTERVAL_MIN,
+  type FileDescriptor,
+  type PrintOptions,
+  type PrintRequest,
+  type SaveRequest,
+  type SmokeResult,
 } from '../shared/ipc';
 
 const SCHEME = 'app';
@@ -45,7 +49,8 @@ protocol.registerSchemesAsPrivileged([
 // has parts of its own that go out without passing through it: on first start the spelling checker
 // fetched its dictionary from Google. With these switches no host name can be looked up at all, so
 // no request of any kind can leave the computer. tests/e2e/offline.spec.ts reads Chromium's own
-// network log to prove it.
+// network log to prove it. The spelling checker now works from dictionaries that are installed with
+// the application and never asks for one: see spelling.ts and the two steps marked "Spelling" below.
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
 app.commandLine.appendSwitch('disable-background-networking');
 // No proxy either. With "detect settings automatically" on (the Windows default) Chromium asks the
@@ -71,6 +76,8 @@ const pendingPaths: string[] = [];
 const networkAttempts: string[] = [];
 const allRequests: string[] = [];
 const saveQueues = new Map<string, Promise<unknown>>();
+/** The text menu of the window that asked Chromium for its menu data, until they arrive. */
+let menuAsked: { menu: number; at: number } | null = null;
 const smokeIndex = process.argv.indexOf('--smoke-test');
 const smokeInput = smokeIndex >= 0 ? process.argv[smokeIndex + 1] : undefined;
 const smokeOutput = smokeIndex >= 0 ? process.argv[smokeIndex + 2] : undefined;
@@ -80,6 +87,18 @@ const printJobs = new Map<
   string,
   { window: BrowserWindow; options: PrintOptions; count: number }
 >();
+
+// Chromium 156 checks spelling only in a field that got its focus from a click or the Tab key, and
+// only for a few seconds after a key press. That protects the word list of a person from web pages
+// that probe it. Here the only page is the application's own, and its edit boxes get their focus from
+// its own code: without this, words were marked or not by chance, and text already in a box never.
+// Added to whatever the switch already holds (a switch given twice keeps only the last value).
+app.commandLine.appendSwitch(
+  'enable-features',
+  [app.commandLine.getSwitchValue('enable-features'), 'UnrestrictSpellingAndGrammarForTesting']
+    .filter(Boolean)
+    .join(','),
+);
 
 function pathsFromArgv(argv: string[]): string[] {
   return argv.filter(
@@ -92,13 +111,45 @@ function pathsFromArgv(argv: string[]): string[] {
 }
 if (!smokeMode) pendingPaths.push(...pathsFromArgv(process.argv));
 nameForKeychain(app);
-if (!app.requestSingleInstanceLock()) app.quit();
+// A second start hands its files to the first, which is already running, and does nothing else: it
+// reads and writes nothing in the profile and never gives Chromium a session.
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
 else
   app.on('second-instance', (_event, argv) => {
     pendingPaths.push(...pathsFromArgv(argv));
     showWindow();
     void deliverPending();
   });
+
+// Spelling, step one. Here, while this file is still loading, Chromium has no session and nothing of
+// it can be looking for a dictionary. At once: Chromium's own settings file is made safe (the two
+// settings that would use the internet). Then, off the main thread and only with spelling switched
+// on: the dictionaries of the chosen languages are checked and copied to where Chromium will look.
+// Step two waits for that before Chromium gets its session.
+const spelling = new Spelling({
+  bundleDir: app.isPackaged
+    ? join(process.resourcesPath, 'dictionaries')
+    : join(__dirname, '../../resources/dictionaries'),
+  profileDir: app.getPath('sessionData'),
+  settingsFile: join(app.getPath('userData'), 'spelling.json'),
+  electronVersion: process.versions.electron,
+  platform: process.platform,
+  systemLanguages: () => app.getPreferredSystemLanguages(),
+  // A settings file that can be neither put right nor replaced must not be read: Chromium then keeps
+  // its files in a spare folder for this run. Possible only now, before Chromium has a session.
+  moveProfile: (folder) => {
+    try {
+      app.setPath('sessionData', folder);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  // Counted with the blocked requests, so every check for "nothing went out" sees it.
+  onFetchAttempt: (language) => networkAttempts.push(`spelling-dictionary:${language}`),
+});
+const dictionariesPlaced = firstInstance ? spelling.prepare() : Promise.resolve();
 // A Mac sends this for a file double-clicked in Finder, dropped on the Dock icon or chosen with
 // "Open With": before the app is ready (the file waits for the window to start), while a window is
 // open (the file opens in a tab), and after the window was closed (a new window opens for it).
@@ -171,27 +222,52 @@ function installProtocol(): void {
   });
 }
 
-async function deliverPending(): Promise<void> {
+/**
+ * Hands the files that arrived from outside to the window: a second start of the app with a file, a
+ * file from Finder. Explorer starts the app once for every selected file, so many arrive at the same
+ * moment: they are handed over one batch after the other, in the order they came.
+ */
+let delivery: Promise<void> = Promise.resolve();
+function deliverPending(): Promise<void> {
+  delivery = delivery.then(deliverBatch).catch((error) => console.error(error));
+  return delivery;
+}
+async function deliverBatch(): Promise<void> {
   if (!rendererReady || !mainWindow || mainWindow.webContents.isLoading() || !pendingPaths.length)
     return;
   const paths = pendingPaths.splice(0);
   const descriptors: FileDescriptor[] = [];
   for (const path of paths) {
     try {
-      const descriptor = await fileStore.descriptor(path);
-      await rememberRecent(descriptor.handle);
-      descriptors.push(descriptor);
+      descriptors.push(await fileStore.descriptor(path));
     } catch {
       /* The requested file may have moved. */
     }
   }
-  if (descriptors.length) mainWindow?.webContents.send('garnet:open-files', descriptors);
+  if (!descriptors.length) return;
+  mainWindow?.webContents.send('garnet:open-files', descriptors);
+  rememberRecent(descriptors.map((descriptor) => descriptor.handle));
 }
 
-/** Notes a file as recently opened: in the app's own list and, on a Mac, in File > Open Recent and the Dock. */
-async function rememberRecent(handle: string): Promise<void> {
-  await fileStore.touchRecent(handle);
-  if (process.platform === 'darwin') app.addRecentDocument(fileStore.path(handle));
+/**
+ * Notes files as recently opened: in the app's own list and, on a Mac, in File > Open Recent and
+ * the Dock. The list is a convenience. Nothing waits for it and a list that cannot be written (a
+ * full disk, a locked settings folder) never keeps a file from opening.
+ */
+function rememberRecent(handles: string[]): void {
+  for (const handle of handles) {
+    let path: string;
+    try {
+      path = fileStore.path(handle);
+    } catch {
+      continue;
+    }
+    if (process.platform === 'darwin') app.addRecentDocument(path);
+    // The file store writes one change to the list at a time, in the order asked for.
+    fileStore
+      .touchRecent(handle)
+      .catch((error) => console.error('The list of recent files could not be updated:', error));
+  }
 }
 
 /** Brings the window forward, or opens one when there is none (on a Mac the app stays in the Dock). */
@@ -219,6 +295,32 @@ function sendMenuCommand(command: string): void {
   showWindow();
 }
 
+/**
+ * "Check for updates" (the Mac's application menu, and the About box on every system): says which
+ * version this is and asks; only on a yes is the download page, or the Microsoft Store, opened.
+ * Nothing is looked up or sent by the application itself.
+ */
+async function checkForUpdates(): Promise<boolean> {
+  const question = updateQuestion({
+    version: app.getVersion(),
+    fromStore: Boolean(process.windowsStore),
+  });
+  const options = {
+    type: 'question' as const,
+    buttons: question.buttons,
+    defaultId: 0,
+    cancelId: 1,
+    message: question.message,
+    detail: question.detail,
+  };
+  const result = mainWindow
+    ? await dialog.showMessageBox(mainWindow, options)
+    : await dialog.showMessageBox(options);
+  if (result.response !== 0) return false;
+  await shell.openExternal(question.url);
+  return true;
+}
+
 function refreshMenu(): void {
   applyMenu({
     platform: process.platform,
@@ -227,7 +329,23 @@ function refreshMenu(): void {
     state: menuState,
     send: sendMenuCommand,
     openWebsite: () => void shell.openExternal(WEBSITE),
+    checkForUpdates: () => void checkForUpdates().catch(() => undefined),
   });
+}
+
+/**
+ * The size of the whole interface is fixed: zooming is something the app does to the page. Version
+ * 0.3.0 still had Electron's keys that enlarge the interface, and Chromium remembers that size for
+ * good, with no key left to undo it. So it is put back to normal every time the window loads.
+ */
+function keepInterfaceSize(contents: Electron.WebContents): void {
+  const normal = () => {
+    if (contents.getZoomLevel() !== 0) contents.setZoomLevel(0);
+  };
+  contents.on('did-navigate', normal);
+  contents.on('did-finish-load', normal);
+  // Two fingers on a touchpad never resize it either.
+  void contents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
 }
 
 async function createWindow(): Promise<void> {
@@ -246,7 +364,7 @@ async function createWindow(): Promise<void> {
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
-      spellcheck: false,
+      spellcheck: true,
     },
   });
   mainWindow = window;
@@ -255,7 +373,22 @@ async function createWindow(): Promise<void> {
   fileStore.setOwner(window.webContents.id);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
+  keepInterfaceSize(window.webContents);
   window.webContents.on('did-finish-load', () => void deliverPending());
+  // The right-click menu of places where text is typed is drawn by the window itself
+  // (renderer/spelling.tsx). What Chromium knows about the place (the marked word, its suggestions,
+  // which editing commands apply) is passed on to it. Anywhere else nothing is sent.
+  window.webContents.on('context-menu', (_event, params) => {
+    const data = textMenuData(params);
+    // The number of the menu these data were asked for, if they were asked for (see askForMenuData).
+    const menu = menuAsked && Date.now() - menuAsked.at < 10000 ? menuAsked.menu : null;
+    menuAsked = null;
+    if (data) window.webContents.send('garnet:spelling-menu', { ...data, menu });
+    // Asked for, but Chromium found no place to type in where the caret is (something lies over
+    // it): the menu that waits is told so, and is complete without suggestions.
+    else if (menu !== null)
+      window.webContents.send('garnet:spelling-menu', { ...NOTHING_KNOWN, menu });
+  });
   window.on('close', (event) => {
     if (!closeAllowed && !smokeMode) {
       event.preventDefault();
@@ -354,7 +487,10 @@ async function saveFile(request: SaveRequest): Promise<FileDescriptor | null> {
       else overwriteApproved = true;
     }
   }
-  if (saveAs) {
+  // A file that is open in another tab is never replaced (see FileStore.isOpenInTab).
+  const openElsewhere = (path: string) => fileStore.isOpenInTab(path, existingHandle);
+  if (!saveAs && target && (await openElsewhere(target))) saveAs = true;
+  while (saveAs) {
     const result = await dialog.showSaveDialog(mainWindow!, {
       title: 'Save PDF As',
       defaultPath:
@@ -363,6 +499,16 @@ async function saveFile(request: SaveRequest): Promise<FileDescriptor | null> {
     });
     if (result.canceled || !result.filePath) return null;
     target = result.filePath;
+    if (!(await openElsewhere(target))) break;
+    const choice = await dialog.showMessageBox(mainWindow!, {
+      type: 'warning',
+      buttons: ['Choose another name', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+      message: `${basename(target)} is open in another tab.`,
+      detail: 'Saving here would replace that document. Choose another name, or close that tab first.',
+    });
+    if (choice.response !== 0) return null;
   }
   if (!target) throw new Error('No destination file was selected.');
   const path = target;
@@ -393,8 +539,10 @@ async function saveFile(request: SaveRequest): Promise<FileDescriptor | null> {
       },
     );
     const descriptor = await fileStore.descriptor(path);
+    openFiles.note(path);
     await fileStore.refreshFingerprint(descriptor.handle);
-    await rememberRecent(descriptor.handle);
+    fileStore.noteSaved(descriptor.handle, request.recoveryId, request.savedRevision);
+    rememberRecent([descriptor.handle]);
     if (request.redactionApplied) {
       await backups.purge(path);
       if (request.recoveryId) await fileStore.deleteRecovery(request.recoveryId);
@@ -517,7 +665,7 @@ async function printPages(request: PrintRequest): Promise<void> {
 }
 
 function registerIpc(): void {
-  registerP4bIpc(handle, () => mainWindow);
+  registerP4bIpc(handle, () => mainWindow, (path) => fileStore.isOpenInTab(path));
   handle('open-dialog', empty, async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openFile', 'multiSelections'],
@@ -530,18 +678,28 @@ function registerIpc(): void {
     });
     if (result.canceled) return [];
     const files = await Promise.all(result.filePaths.map((path) => fileStore.descriptor(path)));
-    await Promise.all(files.map((file) => rememberRecent(file.handle)));
+    rememberRecent(files.map((file) => file.handle));
     return files;
   });
   handle('register-drop', z.string().min(1), async (path) => {
     const file = await fileStore.descriptor(path);
-    await rememberRecent(file.handle);
+    rememberRecent([file.handle]);
     return file;
   });
-  handle('read-file', handleId, (handle) => fileStore.bytes(handle));
+  handle('read-file', handleId, (handle) => {
+    // Read into the window: from now on nothing but a tab's own Save writes over this file.
+    openFiles.note(fileStore.path(handle));
+    return fileStore.bytes(handle);
+  });
+  handle('open-files', z.array(handleId).max(1000), (handles) => fileStore.setOpenFiles(handles));
+  handle('reread-file', z.object({ handle: handleId, docId: z.string().min(1).max(200) }), (value) =>
+    fileStore.reread(value.handle, value.docId),
+  );
   handle('save-file', saveSchema, (value) => saveFile(value));
-  handle('save-files', saveFilesSchema, (value) =>
-    saveFilesToFolder(mainWindow!, fileStore, value),
+  registerPageFiles(
+    handle,
+    () => mainWindow!,
+    () => fileStore,
   );
   handle('recent-list', empty, () => fileStore.recent());
   handle('recent-thumbnail', z.object({ handle: handleId, png: buffer }), (value) =>
@@ -580,7 +738,12 @@ function registerIpc(): void {
           .optional(),
         authorName: z.string().max(150).optional(),
         enableJavaScript: z.boolean().optional(),
-        recoveryIntervalSeconds: z.number().int().min(15).max(3600).optional(),
+        recoveryIntervalSeconds: z
+          .number()
+          .int()
+          .min(RECOVERY_INTERVAL_MIN)
+          .max(RECOVERY_INTERVAL_MAX)
+          .optional(),
       })
       .strict(),
     (value) => fileStore.setSettings(value),
@@ -648,9 +811,21 @@ function registerIpc(): void {
   handle('window-maximize', empty, () =>
     mainWindow!.isMaximized() ? mainWindow!.unmaximize() : mainWindow!.maximize(),
   );
+  // The window closes itself: Close Tab with no document open, the close button the app draws on
+  // Linux. Nothing was asked of it, so this never quits the app on a Mac, also when an earlier Quit
+  // was cancelled at the unsaved-changes question (that Quit is over).
   handle('window-close', empty, () => {
     closeAllowed = true;
-    if (quitAfterClose) app.quit();
+    quitAfterClose = false;
+    mainWindow!.close();
+  });
+  // The window's answer to a request to close (see the 'close' event above): everything is saved or
+  // given up. If Quit was what asked, the app quits now.
+  handle('window-close-answer', empty, () => {
+    closeAllowed = true;
+    const quit = quitAfterClose;
+    quitAfterClose = false;
+    if (quit) app.quit();
     else mainWindow!.close();
   });
   handle('window-fullscreen', z.boolean(), (value) => mainWindow!.setFullScreen(value));
@@ -658,14 +833,18 @@ function registerIpc(): void {
   handle('startup', empty, async () => {
     const files: FileDescriptor[] = [];
     if (smokeMode && smokeInput) files.push(await fileStore.descriptor(resolve(smokeInput)));
-    for (const path of pendingPaths.splice(0)) {
-      try {
-        files.push(await fileStore.descriptor(path));
-      } catch {
-        /* Ignore files removed before launch. */
+    // Files that arrive while these are looked up are taken too: until the window says it is ready,
+    // nothing else would hand them over (Explorer starts the app once for every selected file).
+    while (pendingPaths.length) {
+      for (const path of pendingPaths.splice(0)) {
+        try {
+          files.push(await fileStore.descriptor(path));
+        } catch {
+          /* Ignore files removed before launch. */
+        }
       }
     }
-    await Promise.all(files.map((file) => rememberRecent(file.handle)));
+    rememberRecent(files.map((file) => file.handle));
     rendererReady = true;
     // Commands chosen in the menu bar while no window was open run once this answer has arrived.
     setTimeout(() => pendingCommands.splice(0).forEach(sendMenuCommand), 0);
@@ -729,18 +908,44 @@ function registerIpc(): void {
   handle('diagnostics-network-attempts', empty, () => [...networkAttempts]);
   handle('diagnostics-all-requests', empty, () => [...allRequests]);
   handle('app-info', empty, () => ({ packaged: app.isPackaged, version: app.getVersion() }));
+  handle('check-for-updates', empty, () => checkForUpdates());
   registerSignStore(handle);
+  registerSpellingIpc(handle, spelling, () => {
+    const contents = mainWindow?.webContents;
+    if (!contents) return null;
+    return {
+      replaceMisspelling: (word) => contents.replaceMisspelling(word),
+      cut: () => contents.cut(),
+      copy: () => contents.copy(),
+      paste: () => contents.paste(),
+      selectAll: () => contents.selectAll(),
+      // Chromium's next menu data are for this menu of the window. With `press`, Chromium is made
+      // to gather them now: Shift+F10 is the key that opens the menu of the place the caret is in,
+      // and given to the page as if it had been pressed it does just that. It is how the window
+      // gets the data after it has drawn its menu, instead of before.
+      askForMenuData: (menu, press) => {
+        menuAsked = { menu, at: Date.now() };
+        if (!press) return;
+        for (const type of ['keyDown', 'keyUp'] as const)
+          contents.sendInputEvent({ type, keyCode: 'F10', modifiers: ['shift'] });
+      },
+    };
+  });
 }
 
 app
   .whenReady()
   .then(async () => {
-    // First of all, before any window exists: no spelling checker and no language for it, so it
-    // never asks for a dictionary. (Electron puts the system language back at every start, so this
-    // has to run every time.)
+    if (!firstInstance) return; // on its way out: the first one has its files
+    // Spelling, step two. The dictionaries of step one are in place before Chromium is given a
+    // session. Then, first of all and before any window exists: no language for the spelling
+    // checker, so the one Electron puts back at every start (the system language, or the last one
+    // used) never gets as far as asking for a dictionary. Then exactly the languages whose
+    // dictionaries step one put in place.
+    await dictionariesPlaced;
     const ses = session.defaultSession;
     ses.setSpellCheckerLanguages([]);
-    ses.setSpellCheckerEnabled(false);
+    spelling.attach(ses);
     fileStore = new FileStore(app.getPath('userData'));
     fontStore = new FontStore();
     backups = new BackupStore(join(app.getPath('userData'), 'backups'));
@@ -754,6 +959,7 @@ app
       callback({ cancel: true });
     });
     registerIpc();
+    await spelling.settled();
     refreshMenu();
     started = true;
     await createWindow();
@@ -773,6 +979,9 @@ app
 app.on('before-quit', () => {
   quitting = true;
 });
+// Words ignored for this run leave Chromium's word list only once the application really ends: a quit that is
+// cancelled at the question about unsaved changes keeps them ignored.
+app.on('will-quit', () => spelling.beforeQuit());
 // On a Mac the app stays in the Dock when its window is closed, and a click on the Dock icon opens a
 // new window. Everywhere else closing the window ends the app.
 app.on('window-all-closed', () => {

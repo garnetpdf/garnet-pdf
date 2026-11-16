@@ -1,4 +1,5 @@
 /** Split planning: page groups and safe, unique file names. Pure apart from reading the PDF. */
+import { cleanFileStem, fitFileStem } from '../../shared/file-names';
 import { NamedDests, destPageNum, itemDest, num, pageIndexByNum, pageRefs, readOutline, str, type Doc, type Obj } from './pdf';
 
 export type SplitMode = 'every' | 'size' | 'bookmarks' | 'before';
@@ -27,15 +28,12 @@ export interface SplitPart {
   oversize?: boolean;
 }
 
-const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-
+/**
+ * A name every system accepts (see shared/file-names.ts), without an extension, short enough to be
+ * written as it is: the list of parts shows the names the files will really get.
+ */
 export function safeFileName(input: string, fallback: string): string {
-  let name = [...input].filter((ch) => ch.charCodeAt(0) >= 32 && !'<>:"/\\|?*'.includes(ch)).join('');
-  name = name.replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
-  if (!name) name = fallback;
-  if (RESERVED.test(name.split('.')[0])) name = `_${name}`;
-  if (name.length > 150) name = name.slice(0, 150).trim();
-  return name;
+  return fitFileStem(cleanFileStem(input)) || fallback;
 }
 
 /** Adds " (2)", " (3)" to repeated names (case-insensitive, as on Windows). */
@@ -136,19 +134,28 @@ function range(start: number, end: number): number[] {
   return Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i);
 }
 
+/**
+ * Names for the parts. No part is ever given the name of the document itself, so that a part saved
+ * into the document's own folder is a new file beside it: the pages before the first bookmark are
+ * called "<name> - start", and a pattern that comes out as the document's name ("{name}") gives
+ * "<name> - part <n>" instead.
+ */
 export function nameParts(parts: SplitPart[], options: SplitOptions): SplitPart[] {
   const base = safeFileName((options.baseName ?? 'Document').replace(/\.pdf$/i, ''), 'Document');
   const pattern = options.pattern?.trim() || (options.mode === 'bookmarks' ? '{bookmark}' : '{name} - part {n}');
   const width = String(parts.length).length;
   const names = parts.map((part, i) => {
+    const number = String(i + 1).padStart(width, '0');
     const raw = pattern.replace(/\{(name|n|bookmark|first|last)\}/g, (_, token: string) => {
       if (token === 'name') return base;
-      if (token === 'n') return String(i + 1).padStart(width, '0');
-      if (token === 'bookmark') return part.bookmark || base;
+      if (token === 'n') return number;
+      // The pages before the first bookmark have no bookmark of their own (an empty one).
+      if (token === 'bookmark') return part.bookmark || (part.bookmark === '' ? `${base} - start` : base);
       if (token === 'first') return String(part.pages[0] + 1);
       return String(part.pages[part.pages.length - 1] + 1);
     });
-    return safeFileName(raw, `${base} - part ${i + 1}`);
+    const name = safeFileName(raw, `${base} - part ${number}`);
+    return name.replace(/\.pdf$/i, '').toLowerCase() === base.toLowerCase() ? `${base} - part ${number}` : name;
   });
   const unique = uniqueNames(names);
   return parts.map((part, i) => ({ ...part, name: unique[i] }));
