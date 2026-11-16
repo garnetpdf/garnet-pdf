@@ -1,0 +1,29 @@
+--- a/source/fitz/random.c
++++ b/source/fitz/random.c
+@@ -36,6 +36,11 @@
+ #endif
+ #endif
+ 
++#if defined(__EMSCRIPTEN__) || defined(EMSCRIPTEN)
++/* Garnet PDF: Emscripten provides getentropy(), backed by crypto.getRandomValues or Node's crypto module. */
++extern int getentropy(void *buffer, size_t length);
++#endif
++
+ #ifdef _WIN32
+ 
+ static void getentropy_fallback(unsigned char *s, int n)
+@@ -89,8 +94,11 @@
+ 		if (getentropy_win32(entropy, sizeof entropy))
+ 			getentropy_fallback(entropy, sizeof entropy);
+-#elif defined(EMSCRIPTEN)
+-		// __wasi_random_get is not yet widely supported, so we can't call getentropy
+-		getentropy_fallback(entropy, sizeof entropy);
++#elif defined(__EMSCRIPTEN__) || defined(EMSCRIPTEN)
++		// Garnet PDF: seed from the platform's secure random source. The clock (getentropy_fallback)
++		// is never used here: encryption keys made from it can be guessed by anyone who knows when
++		// the file was saved. No secure source means no keys at all.
++		if (getentropy(entropy, sizeof entropy) < 0)
++			fz_throw(ctx, FZ_ERROR_SYSTEM, "no secure source of random numbers");
+ #elif defined(__ANDROID__) && (__ANDROID_API__ < 28)
+ 		// Android before 9.0 does not have getentropy(), but does have
+ 		// arc4random_buf that sources from /dev/urandom.

@@ -44,7 +44,7 @@ export const BUILTIN_STAMPS: StampChoice[] = [
   { icon: 'Draft', label: 'Draft', color: [0.16, 0.35, 0.8] },
   { icon: 'Confidential', label: 'Confidential', color: [0.75, 0.1, 0.12] },
   { icon: 'RECEIVED', label: 'Received', color: [0.16, 0.35, 0.8] },
-  { icon: 'ForComment', label: 'For comment', color: [0.8, 0.42, 0.05] },
+  { icon: 'ForComment', label: 'For comment', color: [0.7, 0.35, 0.02] },
 ];
 
 const red: RGB = [0.83, 0.13, 0.15];

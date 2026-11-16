@@ -439,13 +439,19 @@
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: var(--space-2);
 }
+/* A stamp is shown as it will look on the page: on paper, in the light and the dark theme alike. */
 .stamp-choice {
   border: 2px solid;
   border-radius: 8px;
   font-weight: 700;
   letter-spacing: 0.06em;
   padding: 10px;
-  background: var(--surface);
+  background: #fff;
+}
+.stamp-choice:hover:not(:disabled),
+.stamp-custom-pick:hover:not(:disabled) {
+  background: #fff;
+  box-shadow: 0 0 0 2px currentColor;
 }
 .stamp-heading {
   font-size: 12px;

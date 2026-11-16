@@ -499,7 +499,11 @@ Licence: AGPL-3.0-or-later
 Source: https://cgit.ghostscript.com/mupdf.git/ (mirror: https://github.com/ArtifexSoftware/mupdf); JavaScript package: https://www.npmjs.com/package/mupdf
 
 Copyright (C) Artifex Software, Inc.
-Garnet PDF uses this package unchanged. MuPDF itself includes open-source libraries such as FreeType,
+Garnet PDF uses this package with one change, made on 15 November 2026: in source/fitz/random.c the
+WebAssembly build takes its random numbers from the system's secure source (getentropy, which is
+crypto.getRandomValues) instead of the clock. The change and the script that rebuilds the engine are in
+the Garnet PDF source code (patches/mupdf, scripts/build-mupdf-engine.sh, vendor/mupdf-1.28.6-secure-random).
+MuPDF itself includes open-source libraries such as FreeType,
 HarfBuzz, OpenJPEG, libjpeg, Little CMS, jbig2dec, zlib and Gumbo, and fonts including the URW base
 fonts. Each is under its own licence, found in the MuPDF source code (the thirdparty and
 resources/fonts folders).
