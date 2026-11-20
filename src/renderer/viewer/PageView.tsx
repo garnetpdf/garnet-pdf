@@ -18,6 +18,7 @@ import { pageNotShown } from '../../engine/guard';
 import { usePageBlocked } from './not-shown-store';
 import { PageNotShown, type NotShownReason } from './PageNotShown';
 import { textLineStyle } from './text-layer';
+import { shownKey, shownPages } from './shown-pages';
 export const CSS_DPI = 96 / 72;
 
 /** After this long without a picture the page says that it is taking longer than usual. */
@@ -196,8 +197,19 @@ export function PageView({
       viewToPage: inverse(matrix),
     };
   }, [docId, page.id, page.width, page.height, page.rotation, tab.rotation]);
+  const inner = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = inner.current;
+    if (!element) return;
+    const key = shownKey(docId, page.id);
+    shownPages.set(key, { page: pageModel, index: page.index, element, scale, lines });
+    return () => {
+      if (shownPages.get(key)?.element === element) shownPages.delete(key);
+    };
+  }, [docId, page.id, page.index, pageModel, scale, lines]);
   return (
     <div
+      ref={inner}
       className="page-inner"
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;
@@ -346,6 +358,13 @@ export function PageView({
       )}
       {mode === 'Edit' && !notShown && (
         <EditOverlay host={host} page={pageModel} scale={scale} canvas={canvas} />
+      )}
+      {!notShown && host.decorations.size > 0 && (
+        <div className="page-decorations">
+          {[...host.decorations].map(([id, Decoration]) => (
+            <Decoration key={id} page={pageModel} />
+          ))}
+        </div>
       )}
     </div>
   );

@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from 'react';
 import type { EditPage, PluginContext, Point, Rect, Tool } from '../../plugin-host/types';
 import { transformRect } from '../../plugin-host/geometry';
-import type { TextRange } from '../../../engine/ops/redact';
+import type { RedactMark, TextRange } from '../../../engine/ops/redact';
 import { errorText, tabFor } from './kit';
 
 export const AREA_TOOL = 'protect.area';
@@ -75,9 +75,10 @@ export function areaTool(ctx: PluginContext): Tool {
       const pageRect = transformRect(page.pageToView, rect);
       ctx.engine
         .call('redact.markAreas', { docId: page.docId, pageId: page.pageId, rects: [pageRect] })
-        .then(() =>
-          ctx.ui.toast('Area marked for redaction. Choose Apply redactions to remove it.'),
-        )
+        .then(() => {
+          ctx.ui.toast('Marked. It is still there until you choose Finish blacking out.');
+          return refreshMarks(ctx, page.docId);
+        })
         .catch((error) => ctx.ui.toast(errorText(error)));
     },
   };
@@ -93,7 +94,7 @@ function offsetWithin(span: HTMLElement, node: Node, offset: number): number {
   return range.toString().length;
 }
 
-function readSelection(): Map<number, TextRange[]> | null {
+export function readSelection(): Map<number, TextRange[]> | null {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   const pages = new Map<number, TextRange[]>();
@@ -144,7 +145,7 @@ export async function markSelection(ctx: PluginContext): Promise<void> {
   const pages = live || (cachedSelection?.docId === doc.docId ? cachedSelection.pages : null);
   const tab = tabFor(doc.docId);
   if (!pages || !tab) {
-    ctx.ui.toast('Select text on the page first, then choose Mark selection.');
+    ctx.ui.toast('Select the words on the page first, then choose Black out selected text.');
     return;
   }
   try {
@@ -161,7 +162,8 @@ export async function markSelection(ctx: PluginContext): Promise<void> {
     });
     cachedSelection = null;
     document.getSelection()?.removeAllRanges();
-    ctx.ui.toast('Selected text marked for redaction. Choose Apply redactions to remove it.');
+    void refreshMarks(ctx, doc.docId);
+    ctx.ui.toast('Marked. It is still there until you choose Finish blacking out.');
   } catch (error) {
     ctx.ui.toast(errorText(error));
   }
@@ -187,4 +189,65 @@ export async function refreshRecentThumbnail(ctx: PluginContext, docId: string):
   result.bitmap.close();
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (blob) await window.garnet.recent.setThumbnail(tab.file.handle, await blob.arrayBuffer());
+}
+
+/**
+ * What is marked for blacking out in the document in front, so that the newest mark on a page can say
+ * that it is only a mark: nothing is removed until "Finish blacking out".
+ */
+let marked: { docId: string; items: RedactMark[] } = { docId: '', items: [] };
+const markListeners = new Set<() => void>();
+let markVersion = 0;
+let markTurn = 0;
+
+export const hasMarks = (docId: string) => marked.docId === docId && marked.items.length > 0;
+
+export async function refreshMarks(ctx: PluginContext, docId: string | undefined): Promise<void> {
+  const turn = ++markTurn;
+  let items: RedactMark[] = [];
+  try {
+    if (docId) items = await ctx.engine.call('redact.marks', { docId });
+  } catch {
+    items = [];
+  }
+  if (turn !== markTurn) return;
+  marked = { docId: docId ?? '', items };
+  markVersion++;
+  markListeners.forEach((listener) => listener());
+}
+
+/** Beside the newest mark of a page: it is marked, and it is still there. */
+export function MarkLabel({ page }: { page: EditPage }) {
+  useSyncExternalStore(
+    (listener) => {
+      markListeners.add(listener);
+      return () => markListeners.delete(listener);
+    },
+    () => markVersion,
+  );
+  const last =
+    marked.docId === page.docId
+      ? marked.items.filter((mark) => mark.pageId === page.pageId).at(-1)
+      : undefined;
+  if (!last) return null;
+  const total = transformRect(page.pageToView, [0, 0, page.width, page.height]);
+  const right = last.rect[2] / total[2];
+  // under the mark, its right edge on the mark's right edge; from the mark's left edge when the mark
+  // is near the left side of the page (the words would leave the page)
+  const fromLeft = right < 0.45;
+  // above the mark where the page ends under it
+  const above = last.rect[3] / total[3] > 0.94;
+  return (
+    <div
+      className={`p4b-mark-label${fromLeft ? ' from-left' : ''}${above ? ' above' : ''}`}
+      data-testid="mark-label"
+      role="note"
+      style={{
+        left: `${(fromLeft ? last.rect[0] / total[2] : right) * 100}%`,
+        top: `${((above ? last.rect[1] : last.rect[3]) / total[3]) * 100}%`,
+      }}
+    >
+      Marked. Still there until you finish.
+    </div>
+  );
 }

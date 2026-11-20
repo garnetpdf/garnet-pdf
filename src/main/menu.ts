@@ -21,6 +21,9 @@ export interface MenuOptions {
 type Item = MenuItemConstructorOptions;
 const separator: Item = { type: 'separator' };
 
+/** The jobs as the window's tabs name them. "View" is the page for reading, with no job picked. */
+const MODE_LABELS: Record<string, string> = { View: 'Reading', Organize: 'Pages', Tools: 'Convert' };
+
 /**
  * The application menu.
  *
@@ -110,7 +113,8 @@ function macMenu({
         item('Fit Page', menuCommand.zoom('fit-page'), undefined, doc),
         separator,
         ...state.modes.map((mode): Item => ({
-          label: mode,
+          // the name on the job's tab in the window (the window knows three of them by older names)
+          label: MODE_LABELS[mode] ?? mode,
           type: 'radio',
           checked: mode === state.mode,
           click: () => send(menuCommand.mode(mode)),

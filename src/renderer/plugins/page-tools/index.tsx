@@ -155,6 +155,8 @@ function registerTools(ctx: PluginContext): void {
       requestTool('more', { x: r ? r.left : 200, y: r ? r.bottom + 4 : 120 });
     },
   });
+  // One of the page tools had no command of its own: it could only be reached through a list.
+  ctx.commands.register({ id: 'pageTools.insertBlank', title: 'Insert blank pages', icon: Square, enabled: needsDoc, run: () => requestTool('insertBlank') });
   ctx.commands.register({ id: 'pageTools.interleave', title: 'Collate scanned sides', icon: Shuffle, enabled: needsDoc, run: () => interleave() });
   const toolbar: [string, string][] = [
     ['pageTools.insert', 'Insert'],

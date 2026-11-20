@@ -14,12 +14,27 @@ export interface Command {
   shortcut?: string;
   icon?: ComponentType<{ size?: number }>;
   enabled?: () => boolean;
+  /** True while the tool this command starts is the one in use: its button is shown pressed. */
+  active?: () => boolean;
+  /** Other words people look for this under ("merge" for Combine files). Only "Find a tool" reads them. */
+  keywords?: string;
   run: () => void | Promise<void>;
 }
 export interface ToolbarItem {
   id: string;
   command: string;
   label?: string;
+}
+/** One control of the row of tools that shows while something of a kind is selected (font, size, bold). */
+export interface FormatUnit {
+  id: string;
+  /** Its name beside it when it sits under More. */
+  label: string;
+  /** 3 leaves the row first when the window is narrow, then 2, then 1; none stays longest. */
+  fold?: 1 | 2 | 3;
+  /** Always under More: a control few people look for (the space between letters). */
+  menuOnly?: boolean;
+  render: ComponentType<{ selection: SelectionItem[]; inMenu?: boolean }>;
 }
 export interface PanelDefinition {
   id: string;
@@ -101,7 +116,26 @@ export interface PluginContext {
   inspector: {
     register(kind: string, component: ComponentType<{ selection: SelectionItem[] }>): Dispose;
   };
+  /**
+   * Controls for a selected kind that belong in the row of tools above the page (font and size while
+   * text is being changed). They show by themselves, with no panel to open.
+   */
+  formatBar: {
+    /** `when` says whether the controls have something to act on now (a paragraph that is open). */
+    register(
+      kind: string,
+      units: FormatUnit[],
+      when?: (selection: SelectionItem[]) => boolean,
+    ): Dispose;
+    /** The answer of a `when` has changed: the row is drawn again. */
+    refresh(): void;
+  };
   edit: { registerProvider(provider: EditProvider): Dispose };
+  /**
+   * Something drawn over every page that is on screen, in every job, that cannot be clicked: a word
+   * beside a mark ("Marked. Still there until you finish.").
+   */
+  decorations: { register(id: string, component: ComponentType<{ page: EditPage }>): Dispose };
   engine: EngineClient;
   documents: {
     active(): ActiveDocument | null;

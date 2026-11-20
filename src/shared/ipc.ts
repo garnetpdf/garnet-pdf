@@ -46,6 +46,8 @@ export interface GarnetSettings {
   authorName: string;
   enableJavaScript: boolean;
   recoveryIntervalSeconds: number;
+  /** The one line under the tools that says what to do next. "Hide tips" switches it off. */
+  showTips: boolean;
 }
 
 /**
@@ -237,7 +239,12 @@ export interface GarnetBridge {
   onCloseRequested(listener: () => void): () => void;
   diagnostics: { networkAttempts(): Promise<string[]>; allRequests(): Promise<string[]> };
   /** `packaged` is false for development and test runs (developer-only demos show there). */
-  appInfo(): Promise<{ packaged: boolean; version: string }>;
+  /**
+   * `sample`: whether the sample extension for extension authors and the tests is loaded. Never in an
+   * installed copy; a copy run from source loads it unless GARNET_NO_SAMPLE=1 asks it not to (pictures
+   * of the application as people get it).
+   */
+  appInfo(): Promise<{ packaged: boolean; version: string; sample: boolean }>;
   startup(): Promise<{ files: FileDescriptor[]; smoke: boolean; platform: NodeJS.Platform }>;
   onOpenFiles(listener: (files: FileDescriptor[]) => void): () => void;
   smoke: {

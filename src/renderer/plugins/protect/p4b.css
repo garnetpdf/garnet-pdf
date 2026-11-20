@@ -298,3 +298,33 @@
   top: 0;
   background: var(--surface);
 }
+
+/* Beside the newest mark of a page: it is only marked, nothing is removed yet. */
+.page-decorations {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
+.p4b-mark-label {
+  position: absolute;
+  transform: translate(-100%, 8px);
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: #1d2330;
+  color: #fff;
+  font:
+    500 11.5px/1 Inter,
+    Arial,
+    sans-serif;
+  white-space: nowrap;
+}
+.p4b-mark-label.from-left {
+  transform: translate(0, 8px);
+}
+.p4b-mark-label.above {
+  transform: translate(-100%, calc(-100% - 8px));
+}
+.p4b-mark-label.above.from-left {
+  transform: translate(0, calc(-100% - 8px));
+}

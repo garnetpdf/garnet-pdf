@@ -82,8 +82,20 @@ export function EditOverlay({
     const r = ref.current!.getBoundingClientRect();
     return viewPointToPage(page, [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale]);
   };
+  // The press that is still held. Finding what is under the pointer takes a moment (longer on a heavy
+  // page), and after a quick click the button is already up by then. The gesture used to be armed all the
+  // same, with no button held, and waited for the next button-up anywhere on the page: the paragraph was
+  // then "moved" to wherever the pointer had gone since. With the pointer on Done that move failed and
+  // took the change just typed back with it (seen on the Mac build machine, where a click is over in 2 ms).
+  const held = useRef(0);
+  const presses = useRef(0);
+  const release = () => {
+    held.current = 0;
+  };
   const start = async (e: PointerEvent<HTMLDivElement>, kind = 'move') => {
     if (e.button !== 0) return;
+    const press = ++presses.current;
+    held.current = press;
     e.preventDefault();
     // Without preventScroll the first click on a page taller than the window scrolled the view to the top of
     // the page, and the click was then read some way below the pointer: the paragraph under a heading opened.
@@ -126,6 +138,8 @@ export function EditOverlay({
       ? bounds(next.map((s) => s.bounds))
       : ([pt[0], pt[1], pt[0], pt[1]] as Rect);
     if (handles.includes(kind as (typeof handles)[number])) kind = userHandle(page, b, kind);
+    // the button came up while the object under the pointer was being found: a click, not a drag
+    if (held.current !== press) return;
     setGesture({
       start: pt,
       current: pt,
@@ -146,6 +160,12 @@ export function EditOverlay({
     lastPoint.current = pt;
     if (!gesture) {
       setHover(candidates.filter((c) => contains(c.bounds, pt)).at(-1) || null);
+      return;
+    }
+    // no button is held: whatever gesture is left over is not a drag
+    if (!(e.buttons & 1)) {
+      setGesture(null);
+      setGuides([]);
       return;
     }
     let matrix: Matrix = [...identity];
@@ -243,8 +263,12 @@ export function EditOverlay({
       tabIndex={0}
       onPointerDown={(e) => void start(e)}
       onPointerMove={move}
-      onPointerUp={() => void end()}
+      onPointerUp={() => {
+        release();
+        void end();
+      }}
       onPointerCancel={() => {
+        release();
         setGesture(null);
         setGuides([]);
       }}

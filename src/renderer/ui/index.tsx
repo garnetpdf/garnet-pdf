@@ -236,7 +236,15 @@ export function ContextMenu({
 }
 export function Tabs({ children }: { children: ReactNode }) {
   return (
-    <div role="tablist" className="tabs">
+    <div
+      role="tablist"
+      className="tabs"
+      // a strip that is full scrolls sideways: the wheel moves it, as it moves a list up and down
+      onWheel={(e) => {
+        const strip = e.currentTarget;
+        if (strip.scrollWidth > strip.clientWidth) strip.scrollLeft += e.deltaY || e.deltaX;
+      }}
+    >
       {children}
     </div>
   );

@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import { Crop, Ellipsis, Replace, Trash2 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { EditPage, Matrix, Point, Rect, SelectionItem } from '../../plugin-host/types';
 import { Button, ContextMenu } from '../../ui';
@@ -26,7 +34,59 @@ export function ObjectOverlay({
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // the same function every time: a menu given a new one puts the keyboard back on its first item
+  const closeMenu = useCallback(() => setMenu(null), []);
   const [scale, setScale] = useState(1);
+  // While the picture is being dragged, stretched or turned its actions step aside: they would stay
+  // where the picture was, and cover a handle.
+  const [pressing, setPressing] = useState(false);
+  // What can be seen of this page, measured down from its top edge: the window shows a part of it.
+  const [seen, setSeen] = useState({ top: 0, bottom: Number.MAX_SAFE_INTEGER });
+  useEffect(() => {
+    const el = ref.current?.parentElement;
+    const viewer = el?.closest<HTMLElement>('.viewer');
+    if (!el || !viewer) return;
+    let frameId = 0;
+    const measure = () => {
+      frameId = 0;
+      const own = el.getBoundingClientRect(),
+        view = viewer.getBoundingClientRect();
+      const next = {
+        top: Math.round(view.top - own.top),
+        bottom: Math.round(view.bottom - own.top),
+      };
+      setSeen((old) => (old.top === next.top && old.bottom === next.bottom ? old : next));
+    };
+    const soon = () => {
+      if (!frameId) frameId = requestAnimationFrame(measure);
+    };
+    measure();
+    viewer.addEventListener('scroll', soon, { passive: true });
+    const observer = new ResizeObserver(soon);
+    observer.observe(viewer);
+    observer.observe(el);
+    return () => {
+      if (frameId) cancelAnimationFrame(frameId);
+      viewer.removeEventListener('scroll', soon);
+      observer.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    const el = ref.current?.parentElement;
+    if (!el) return;
+    const down = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement).closest('.objects-pill')) setPressing(true);
+    };
+    const up = () => setPressing(false);
+    el.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    return () => {
+      el.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+    };
+  }, []);
   const crop =
     c.crop?.page.docId === page.docId && c.crop?.page.pageId === page.pageId ? c.crop : null;
   useEffect(() => {
@@ -321,6 +381,56 @@ export function ObjectOverlay({
     };
   };
   const imageItems = items.filter((item) => item.kind === 'image');
+  // The actions for the picture that is clicked sit next to it (they used to be up in the row of
+  // tools, away from the picture, and behind a button called "Object actions").
+  const chosen = c.own().filter((s) => s.pageId === page.pageId);
+  const all = chosen.length > 0 && chosen.length === c.ctx.selection.get().length;
+  const frame = all
+    ? style([
+        Math.min(...chosen.map((s) => s.bounds[0])),
+        Math.min(...chosen.map((s) => s.bounds[1])),
+        Math.max(...chosen.map((s) => s.bounds[2])),
+        Math.max(...chosen.map((s) => s.bounds[3])),
+      ])
+    : null;
+  const onePicture =
+    chosen.length === 1 && ['image', 'inline-image'].includes(chosen[0].kind) ? chosen[0] : null;
+  // Under the picture, clear of its handles. Where that is off the page or out of sight (a tall picture
+  // whose foot is below the window), above it and clear of the handle that turns it (24 pixels above the
+  // frame); where that is out of sight too, inside the picture, at the top of what can be seen of it.
+  // The actions are always in sight while their picture is.
+  const sheet = style([0, 0, page.width, page.height]);
+  const seenTop = Math.max(sheet.top, seen.top);
+  const seenBottom = Math.min(sheet.top + sheet.height, seen.bottom);
+  const inside =
+    !!frame && frame.top + frame.height + 12 + 38 > seenBottom && frame.top - 80 < seenTop;
+  const pillTop = !frame
+    ? 0
+    : frame.top + frame.height + 12 + 38 <= seenBottom
+      ? frame.top + frame.height + 12
+      : frame.top - 80 >= seenTop
+        ? frame.top - 80
+        : Math.max(frame.top + 12, Math.min(seenTop + 12, frame.top + frame.height - 50));
+  const pillAction = (
+    label: string,
+    name: string,
+    cap: Parameters<typeof c.reason>[0],
+    icon: ReactNode,
+    act: () => Promise<unknown> | void,
+  ) => {
+    const reason = c.reason(cap);
+    return (
+      <Button
+        aria-label={name}
+        title={reason ?? name}
+        disabled={!!reason}
+        onClick={() => void c.run(act)}
+      >
+        {icon}
+        <span>{label}</span>
+      </Button>
+    );
+  };
   return (
     <div ref={ref} style={{ pointerEvents: 'none' }}>
       {imageItems.map((item) => (
@@ -408,10 +518,63 @@ export function ObjectOverlay({
           </div>
         </>
       )}
+      {frame && !crop && !c.busy && !pressing && (
+        <div
+          className="objects-pill"
+          data-testid="object-pill"
+          role="toolbar"
+          aria-label={onePicture ? 'Selected picture' : 'Selected object'}
+          style={
+            // from the left edge of a picture in the left half of the page, from the right edge of
+            // one in the right half: the actions never hang off the page
+            frame.left + frame.width / 2 > sheet.left + sheet.width / 2
+              ? {
+                  right:
+                    Math.max(0, sheet.left + sheet.width - (frame.left + frame.width)) +
+                    (inside ? 12 : 0),
+                  top: pillTop,
+                }
+              : { left: Math.max(0, frame.left) + (inside ? 12 : 0), top: pillTop }
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {onePicture &&
+            pillAction('Replace', 'Replace picture', 'replace', <Replace size={15} />, () =>
+              c.replace(),
+            )}
+          {onePicture &&
+            pillAction('Crop', 'Crop picture', 'crop', <Crop size={15} />, () => c.beginCrop())}
+          {pillAction('Delete', 'Delete', 'delete', <Trash2 size={15} />, () =>
+            c.edit({ type: 'delete', ids: chosen.map((s) => s.id) }),
+          )}
+          <Button
+            aria-label="More for this picture"
+            title="Turn, flip, bring to front, save the picture"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({ x: r.left, y: r.bottom + 4 });
+            }}
+          >
+            <Ellipsis size={15} />
+            <span>More</span>
+          </Button>
+        </div>
+      )}
       {menu &&
         createPortal(
-          <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-            <div onClick={() => setMenu(null)}>
+          <ContextMenu x={menu.x} y={menu.y} onClose={closeMenu}>
+            {/*
+              The list is drawn outside the page, but what is pressed in it still reaches the page's own
+              handlers (a portal passes events to the part of the window that made it). The page then
+              took hold of the pointer, the press never finished on the button, and nothing in this
+              list did anything: up to 0.5.0 that was every item of the menu of a right-clicked picture.
+            */}
+            <div
+              onClick={closeMenu}
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerMove={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+            >
               <ObjectActions controller={c} compact />
             </div>
           </ContextMenu>,

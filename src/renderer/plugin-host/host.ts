@@ -1,12 +1,15 @@
 import type { ComponentType } from 'react';
 import type { EngineClient } from '../../shared/engine-api';
 import type { GarnetSettings as Settings } from '../../shared/ipc';
+import { named } from '../names';
 import type {
   ActiveDocument,
   Command,
   Dispose,
   DocumentEvent,
+  EditPage,
   EditProvider,
+  FormatUnit,
   HistoryAction,
   MenuItem,
   Mode,
@@ -38,7 +41,12 @@ export class PluginHost {
   readonly menus = new Map<string, MenuItem[]>();
   readonly tools = new Map<string, Tool>();
   readonly inspectors = new Map<string, ComponentType<{ selection: SelectionItem[] }>>();
+  readonly formatBars = new Map<
+    string,
+    { units: FormatUnit[]; when?: (selection: SelectionItem[]) => boolean }
+  >();
   readonly providers = new Map<string, EditProvider>();
+  readonly decorations = new Map<string, ComponentType<{ page: EditPage }>>();
   readonly plugins = new Map<string, Dispose>();
   private listeners = new Set<() => void>();
   private selectionListeners = new Set<() => void>();
@@ -75,7 +83,8 @@ export class PluginHost {
       };
     };
     this.ctx = {
-      commands: { register: (c) => reg(this.commands, c.id, c) },
+      // The name people see is set in one place (names.ts), whatever the part that brings the tool calls it.
+      commands: { register: (c) => reg(this.commands, c.id, named(c)) },
       keybindings: { register: (k, c) => reg(this.keybindings, normalizeShortcut(k), c) },
       toolbar: { addItem: (m, i) => add(this.toolbar, m, i) },
       modes: { register: (m) => reg(this.modes, m.id, m.label) },
@@ -91,7 +100,12 @@ export class PluginHost {
         active: () => this.activeTool,
       },
       inspector: { register: (k, c) => reg(this.inspectors, k, c) },
+      formatBar: {
+        register: (k, units, when) => reg(this.formatBars, k, { units, when }),
+        refresh: () => this.emit(),
+      },
       edit: { registerProvider: (p) => reg(this.providers, p.id, p) },
+      decorations: { register: (id, component) => reg(this.decorations, id, component) },
       engine: bridge.engine,
       documents: {
         active: () => bridge.active(),
@@ -197,7 +211,9 @@ export class PluginHost {
       'contextMenu',
       'tools',
       'inspector',
+      'formatBar',
       'edit',
+      'decorations',
     ] as const) {
       const original = this.ctx[key];
       ctx[key] = new Proxy(original, {

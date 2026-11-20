@@ -96,51 +96,10 @@
   width: 35px;
   height: 30px;
 }
-.mode-row {
-  height: 46px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--border);
-  gap: 12px;
-}
-.mode-row .segmented {
-  gap: 4px;
-}
-.mode-row .segmented button {
-  padding: 6px 12px;
-}
-.context-toolbar {
-  height: 43px;
-  flex-shrink: 0;
-  padding: 5px 16px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.context-toolbar .toolbar {
-  min-width: 0;
-}
-.context-placeholder {
-  font-size: 12px;
-  color: var(--text-muted);
-}
 .workspace {
   display: flex;
   flex: 1;
   min-height: 0;
-}
-.sidebar-rail {
-  width: 46px;
-  border-right: 1px solid var(--border);
-  padding: 10px 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  background: var(--surface);
 }
 .sidebar-content {
   width: 190px;
@@ -370,123 +329,6 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
-.start {
-  flex: 1;
-  overflow: auto;
-  background: var(--surface);
-  display: grid;
-  grid-template-columns: minmax(300px, 390px) minmax(350px, 620px);
-  justify-content: center;
-  align-content: center;
-  gap: 80px;
-  padding: 55px;
-}
-.start-intro h1 {
-  font-size: 34px;
-  font-weight: 600;
-  letter-spacing: -1.1px;
-  margin: 16px 0 12px;
-}
-.start-intro p {
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--text-muted);
-  max-width: 310px;
-  margin: 0 0 27px;
-}
-.start-mark {
-  width: 72px;
-  height: 72px;
-  display: block;
-  margin-left: -5px;
-  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--accent) 24%, transparent));
-}
-.start-accent {
-  color: var(--accent);
-}
-.open-primary {
-  height: 40px;
-  padding: 0 20px !important;
-  font-weight: 550;
-}
-.start-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  margin-top: 20px;
-  gap: 7px;
-}
-.start-actions button {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.recent-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 12px;
-}
-.recent-heading h2 {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 0;
-}
-.recent-heading span {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.recent-file {
-  display: flex;
-  width: 100%;
-  text-align: left;
-  justify-content: flex-start;
-  gap: 14px;
-  border-radius: 0;
-  padding: 13px 4px;
-  border-bottom: 1px solid var(--border);
-}
-.recent-file img {
-  width: 30px;
-  height: 40px;
-  object-fit: contain;
-  background: #fff;
-  border: 1px solid var(--border);
-}
-.recent-file > div {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  flex: 1;
-}
-.recent-file small {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-.drop-zone {
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-  min-height: 160px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 20px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.drop-zone svg {
-  color: var(--text-muted);
-}
-.start-footer {
-  margin-top: 30px;
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-muted);
-}
 .palette-input {
   width: 100%;
   margin-bottom: 12px;
@@ -510,9 +352,10 @@
   z-index: 30;
 }
 .presentation .titlebar,
-.presentation .mode-row,
+.presentation .jobbar,
 .presentation .context-toolbar,
-.presentation .sidebar-rail,
+.presentation .tip,
+.presentation .selection-bar,
 .presentation .sidebar-content,
 .presentation .inspector,
 .presentation .statusbar {
@@ -569,25 +412,6 @@ button.link:hover:not(:disabled) {
   gap: 12px;
   align-items: center;
 }
-@media (max-width: 1100px) {
-  .mode-row .segmented button {
-    padding: 6px 8px;
-  }
-  .sidebar-content {
-    width: 160px;
-  }
-  .start {
-    gap: 40px;
-    padding: 36px;
-  }
-  .brand {
-    font-size: 11px;
-  }
-  .context-toolbar button span {
-    display: none;
-  }
-}
-
 .tool-overlay {
   position: absolute;
   inset: 0;

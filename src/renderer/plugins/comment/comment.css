@@ -1,22 +1,5 @@
 /* Comment and Fill & Sign overlays, panels and dialogs. Theme tokens only. */
 
-.context-toolbar [aria-label='Comment tools'] button > span {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.context-toolbar [aria-label='Comment tools'] button {
-  width: 30px;
-  height: 30px;
-  padding: 5px;
-}
-.context-toolbar [aria-label='Comment tools'] button[title='Comments list'] {
-  margin-left: var(--space-2);
-}
-
 .annot-layer {
   position: absolute;
   inset: 0;
@@ -99,9 +82,19 @@
   width: max-content;
   height: max-content;
 }
-.annot-selection-bar .icon-button {
-  width: 28px;
+.annot-selection-bar button {
   height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 6px;
+  font:
+    500 13px/normal Inter,
+    sans-serif;
+  color: var(--text);
+  white-space: nowrap;
+}
+.annot-selection-bar button svg {
+  color: var(--text-muted);
 }
 .annot-hint {
   position: absolute;

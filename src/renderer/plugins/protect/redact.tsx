@@ -92,7 +92,7 @@ function FindForm({
         hits: chosen.map((hit) => ({ pageId: hit.pageId, quads: hit.quads })),
       });
       ctx.ui.toast(
-        `Marked ${plural(chosen.length, 'result')} for redaction.${apply ? '' : ' Choose Apply redactions to remove them.'}`,
+        `Marked ${plural(chosen.length, 'result')}.${apply ? '' : ' They are still there until you choose Finish blacking out.'}`,
       );
       close(apply);
     } catch (cause) {
@@ -317,11 +317,11 @@ function ApplyForm({
         : '';
       if (report.residuals.length)
         ctx.ui.toast(
-          `Redacted ${plural(report.marks, 'area')}, but some text under the marks could not be confirmed removed on page ${report.residuals[0].pageIndex + 1}. Check before sharing.`,
+          `Blacked out ${plural(report.marks, 'area')}, but some text under the marks could not be confirmed removed on page ${report.residuals[0].pageIndex + 1}. Check before sharing.`,
         );
       else
         ctx.ui.toast(
-          `Redacted ${plural(report.marks, 'area')} on ${plural(report.redactedPages, 'page')}.${extras} Save to make it permanent.`,
+          `Blacked out ${plural(report.marks, 'area')} on ${plural(report.redactedPages, 'page')}.${extras} Save to make it permanent.`,
         );
       close(true);
     } catch (cause) {

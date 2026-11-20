@@ -746,6 +746,7 @@ function registerIpc(): void {
           .min(RECOVERY_INTERVAL_MIN)
           .max(RECOVERY_INTERVAL_MAX)
           .optional(),
+        showTips: z.boolean().optional(),
       })
       .strict(),
     (value) => fileStore.setSettings(value),
@@ -909,7 +910,11 @@ function registerIpc(): void {
   );
   handle('diagnostics-network-attempts', empty, () => [...networkAttempts]);
   handle('diagnostics-all-requests', empty, () => [...allRequests]);
-  handle('app-info', empty, () => ({ packaged: app.isPackaged, version: app.getVersion() }));
+  handle('app-info', empty, () => ({
+    packaged: app.isPackaged,
+    version: app.getVersion(),
+    sample: !app.isPackaged && process.env.GARNET_NO_SAMPLE !== '1',
+  }));
   handle('check-for-updates', empty, () => checkForUpdates());
   registerSignStore(handle);
   registerSpellingIpc(handle, spelling, () => {

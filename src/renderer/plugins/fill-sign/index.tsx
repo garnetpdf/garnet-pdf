@@ -42,29 +42,6 @@ import './fill-sign.css';
 const MODE = 'Fill & Sign';
 const SELECT = 'fillsign.select';
 const PLACE = 'fillsign.place';
-const PLACE_TITLES: Record<string, string> = {
-  signature: 'Sign',
-  initials: 'Initials',
-  text: 'Add text',
-  date: 'Add date',
-  tick: 'Tick',
-  cross: 'Cross',
-  dot: 'Dot',
-};
-
-function markActive(kind: FillSignKind | null) {
-  const id = 'garnet-fillsign-active-tool';
-  let style = document.getElementById(id) as HTMLStyleElement | null;
-  if (!style) {
-    style = document.createElement('style');
-    style.id = id;
-    document.head.appendChild(style);
-  }
-  const title = kind ? PLACE_TITLES[kind] : '';
-  style.textContent = title
-    ? `.context-toolbar [aria-label='Fill & Sign tools'] button[title="${title}"]{background:var(--accent-soft);color:var(--accent)}`
-    : '';
-}
 
 export default definePlugin({
   id: 'fill-sign',
@@ -76,7 +53,6 @@ export default definePlugin({
 
     const finish = () => {
       usePlacing.setState({ placement: null });
-      markActive(null);
       if (useApp.getState().mode === MODE) ctx.tools.activate(SELECT);
     };
     const place = (kind: FillSignKind, item?: StoredSignItem) => {
@@ -86,7 +62,6 @@ export default definePlugin({
       useAnnots.getState().set({ selected: null, popup: null, editing: null });
       usePlacing.setState({ placement: { kind, item } });
       ctx.tools.activate(PLACE);
-      markActive(kind);
     };
 
     const create = (kind: SignKind, then: (item: StoredSignItem) => void) =>
@@ -114,23 +89,37 @@ export default definePlugin({
     ctx.tools.register({ id: PLACE, cursor: 'copy', overlay: PlaceOverlay });
 
     const hasDoc = () => !!ctx.documents.active();
+    /** True while the thing being put on the page is of this kind: its button is shown pressed. */
+    const placing = (kind: FillSignKind) => () =>
+      ctx.tools.active() === PLACE && usePlacing.getState().placement?.kind === kind;
     const hasFields = () => useForms.getState().widgets.some((w) => w.type !== 'button' && w.type !== 'signature');
-    const commands: { id: string; title: string; icon: typeof Signature; run: () => void | Promise<void>; enabled?: () => boolean }[] = [
-      { id: 'fillsign.sign', title: 'Sign', icon: Signature, run: () => choose('signature', (item) => place('signature', item)) },
-      { id: 'fillsign.initials', title: 'Initials', icon: PenTool, run: () => choose('initials', (item) => place('initials', item)) },
-      { id: 'fillsign.text', title: 'Add text', icon: Type, run: () => place('text') },
-      { id: 'fillsign.date', title: 'Add date', icon: CalendarDays, run: () => place('date') },
-      { id: 'fillsign.tick', title: 'Tick', icon: Check, run: () => place('tick') },
-      { id: 'fillsign.cross', title: 'Cross', icon: X, run: () => place('cross') },
-      { id: 'fillsign.dot', title: 'Dot', icon: Dot, run: () => place('dot') },
+    /** Choosing the thing in hand a second time puts it down. */
+    const toggle = (kind: FillSignKind) => () => (placing(kind)() ? finish() : place(kind));
+    const commands: {
+      id: string;
+      title: string;
+      icon: typeof Signature;
+      run: () => void | Promise<void>;
+      enabled?: () => boolean;
+      active?: () => boolean;
+    }[] = [
+      { id: 'fillsign.sign', title: 'Sign', icon: Signature, active: placing('signature'), run: () => (placing('signature')() ? finish() : choose('signature', (item) => place('signature', item))) },
+      { id: 'fillsign.initials', title: 'Initials', icon: PenTool, active: placing('initials'), run: () => (placing('initials')() ? finish() : choose('initials', (item) => place('initials', item))) },
+      { id: 'fillsign.text', title: 'Add text', icon: Type, active: placing('text'), run: toggle('text') },
+      { id: 'fillsign.date', title: 'Add date', icon: CalendarDays, active: placing('date'), run: toggle('date') },
+      { id: 'fillsign.tick', title: 'Tick', icon: Check, active: placing('tick'), run: toggle('tick') },
+      { id: 'fillsign.cross', title: 'Cross', icon: X, active: placing('cross'), run: toggle('cross') },
+      { id: 'fillsign.dot', title: 'Dot', icon: Dot, active: placing('dot'), run: toggle('dot') },
       {
         id: 'fillsign.highlight',
         title: 'Highlight fields',
         icon: SquareDashed,
+        active: () => useForms.getState().highlight,
         run: () => {
           const on = !useForms.getState().highlight;
           setHighlight(on);
-          ctx.ui.toast(on ? 'Form fields are highlighted.' : 'Field highlighting is off.');
+          ctx.ui.toast(on ? 'The boxes to fill are shown in colour.' : 'The boxes to fill are no longer coloured.');
+          ctx.tools.activate(ctx.tools.active());
         },
       },
       {
@@ -152,10 +141,10 @@ export default definePlugin({
           const lists = widgets.some((w) => w.type === 'listbox' && w.values.length);
           const unseen = widgets.some((w) => w.type !== 'listbox' && OUTSIDE_STANDARD_FONTS.test(w.value));
           const message =
-            'Flatten the form? The filled values become part of the page and the fields can no longer be edited. You can undo this.' +
-            (lists ? ' Selections in list boxes are not shown after flattening.' : '') +
+            'Make the form permanent? The filled values become part of the page and the fields can no longer be edited. You can undo this.' +
+            (lists ? ' Selections in list boxes are not shown afterwards.' : '') +
             (unseen
-              ? ' Arabic and other text the standard PDF fonts cannot show is left out of flattened fields; add it with Add text instead.'
+              ? ' Arabic and other text the standard PDF fonts cannot show is left out of the fields; add it with Type an answer instead.'
               : '');
           if (await ctx.ui.confirm(message)) await flattenForm();
         },
@@ -167,16 +156,16 @@ export default definePlugin({
         run: async () => {
           const count = useAnnots.getState().items.filter((a) => a.fillSign).length;
           if (!count) {
-            ctx.ui.toast('There are no signatures or added text to flatten.');
+            ctx.ui.toast('There are no signatures or added text to make permanent.');
             return;
           }
           if (
             await ctx.ui.confirm(
-              'Flatten your signatures and added text into the page? They can no longer be moved or removed. You can undo this.',
+              'Make your signatures and added text part of the page? They can no longer be moved or removed. You can undo this.',
             )
           ) {
             const baked = await flattenAnnotations('fill-sign');
-            if (baked) ctx.ui.toast(`${baked} ${baked === 1 ? 'item' : 'items'} flattened into the page.`);
+            if (baked) ctx.ui.toast(`${baked} ${baked === 1 ? 'item is' : 'items are'} now part of the page.`);
           }
         },
       },
@@ -192,7 +181,6 @@ export default definePlugin({
       });
     const leave = () => {
       usePlacing.setState({ placement: null });
-      markActive(null);
       if (own(ctx.tools.active())) ctx.tools.activate(null);
       useAnnots.getState().set({ draft: null, editing: null });
     };
@@ -215,7 +203,6 @@ export default definePlugin({
     if (useApp.getState().mode === MODE) enter();
     return () => {
       leave();
-      document.getElementById('garnet-fillsign-active-tool')?.remove();
       disposers.reverse().forEach((d) => d());
     };
   },

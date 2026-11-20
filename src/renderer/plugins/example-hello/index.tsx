@@ -81,8 +81,8 @@ export default definePlugin({
     // A sample for extension authors and the test suite: kept out of the installed app.
     void Promise.resolve()
       .then(() => window.garnet.appInfo())
-      .then(({ packaged }) => {
-        if (!packaged && !closed) register();
+      .then(({ packaged, sample }) => {
+        if (!packaged && sample && !closed) register();
       })
       .catch(() => undefined);
     return () => {

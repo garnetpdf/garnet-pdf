@@ -3,27 +3,24 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
-  Check,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
-  FileImage,
-  FilePlus2,
   FileText,
   FolderOpen,
-  History,
-  Layers,
-  ListFilter,
+  Lightbulb,
   Maximize2,
   Minus,
-  PanelRight,
-  PanelLeft,
-  Paperclip,
   Plus,
+  Printer,
+  Redo2,
+  Save,
+  SaveAll,
   Search,
   Settings,
   ShieldCheck,
-  Upload,
+  SlidersHorizontal,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -52,18 +49,15 @@ import { stepZoom } from './zoom';
 import appMark from '../../resources/icon.svg';
 import appMarkSmall from '../../resources/icon-small.svg';
 import { redactionPending, saveProtection, shell } from './actions';
-import {
-  Button,
-  Dialog,
-  EmptyState,
-  IconButton,
-  SegmentedControl,
-  Tabs,
-  Toast,
-  Toolbar,
-} from './ui';
+import { Button, Dialog, EmptyState, IconButton, Tabs, Toast } from './ui';
+import { jobFor, JOBS, OPEN_TIP, type StartJob } from './layout';
+import { NEEDS } from './names';
+import { FileButton, FindTool, JobBar, SideTabs, StartScreen, Tip, ViewMenu } from './shell/chrome';
+import { ToolRow } from './shell/ToolRow';
+import { jobUnits } from './shell/rows';
+import { SelectionBar } from './shell/SelectionBar';
 import { SpellingSettings } from './spelling';
-import { installShortcutHints, isMac, keys, setPlatform } from './ui/platform';
+import { installShortcutHints, isMac, setPlatform } from './ui/platform';
 import './ui/platform.css';
 import { runMenuCommand } from './menu-commands';
 import { Viewer } from './viewer/Viewer';
@@ -459,8 +453,7 @@ export function App() {
   useSyncExternalStore(host.subscribe, host.snapshot);
   const [recent, setRecent] = useState<RecentFile[]>([]),
     [settingsOpen, setSettingsOpen] = useState(false),
-    [palette, setPalette] = useState(false),
-    [paletteQuery, setPaletteQuery] = useState(''),
+    [findTool, setFindTool] = useState(false),
     [recoveries, setRecoveries] = useState<RecoveryEntry[]>([]),
     [journal, setJournal] = useState<JournalState>({ position: 0, steps: [] }),
     [printing, setPrinting] = useState<{ page: number; total: number } | null>(null),
@@ -593,7 +586,14 @@ export function App() {
         try {
           r = await engine.call(
             'core.render',
-            { docId: t.info.docId, pageId: p.id, scale: 300 / 72, dpr: 1, annots: true, forms: true },
+            {
+              docId: t.info.docId,
+              pageId: p.id,
+              scale: 300 / 72,
+              dpr: 1,
+              annots: true,
+              forms: true,
+            },
             { priority: 10 },
           );
         } catch (e) {
@@ -696,7 +696,12 @@ export function App() {
     // What the Mac menu bar greys out and ticks.
     if (!mac) return;
     void window.garnet.menu
-      .setState({ hasDocument: !!tab, mode: state.mode, modes: [...host.modes.keys()] })
+      .setState({
+        hasDocument: !!tab,
+        mode: state.mode,
+        // reading first, then the jobs in the order of their tabs
+        modes: ['View', ...JOBS.map((j) => j.mode)].filter((mode) => host.modes.has(mode)),
+      })
       .catch(() => undefined);
   }, [mac, !!tab, state.mode, host.modes.size]);
   useEffect(() => {
@@ -723,7 +728,7 @@ export function App() {
       // (Control+A, Control+E) and Control+Command+F for full screen must not run app commands.
       if ((isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPalette((v) => !v);
+        setFindTool((v) => !v);
         return;
       }
       if (document.querySelector('[role=dialog]')) return;
@@ -841,8 +846,74 @@ export function App() {
     }, 250);
     return () => clearTimeout(id);
   }, [tab?.file.handle, tab?.page, tab?.zoom, tab?.fit, tab?.rotation, tab?.layout]);
-  const execute = (id: string) => void host.execute(id).catch((e) => toast(String(e)));
-  const activePage = tab?.info.pages[tab.page];
+  // The panel of options belongs to the job it was opened in: another job starts without it.
+  const modeBefore = useRef(state.mode);
+  useEffect(() => {
+    if (modeBefore.current !== state.mode && useApp.getState().inspector)
+      useApp.getState().set({ inspector: false });
+    modeBefore.current = state.mode;
+  }, [state.mode]);
+  // The tab of the document in front is always in sight: the strip scrolls when it is full. It is
+  // brought back into sight when another document comes to the front, when one is opened or closed,
+  // when the strip changes size (the window made narrower) and when the tab itself does (the dot of a
+  // document with changes not saved yet makes it a little wider).
+  useEffect(() => {
+    const front = document.querySelector('.titlebar .document-tab.active');
+    const show = () => front?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    show();
+    const strip = document.querySelector('.titlebar .tabs');
+    if (!strip || !front) return;
+    const observer = new ResizeObserver(show);
+    observer.observe(strip);
+    observer.observe(front);
+    return () => observer.disconnect();
+  }, [state.activeId, state.tabs.length, state.platform]);
+  const execute = (id: string) => {
+    const command = host.commands.get(id);
+    // A tool chosen before it can do anything says what it needs (it used to do nothing, silently).
+    if (command?.enabled && !command.enabled()) {
+      if (!activeTab()) toast('Open a PDF first, then choose this.');
+      else toast(NEEDS[id] ?? 'This cannot be used just now.');
+      return;
+    }
+    void host.execute(id).catch((e) => toast(String(e)));
+  };
+  const job = jobFor(state.mode);
+  const selection = host.ctx.selection.get();
+  const localHistory = host.getLocalHistory();
+  const canUndo = !!tab && (journal.position > 0 || localHistory.position > 0);
+  const canRedo =
+    !!tab &&
+    (journal.position < journal.steps.length || localHistory.position < localHistory.steps.length);
+  // A start tile: the file first (when none is open), then the job and its tool.
+  const startJob = async (start: StartJob) => {
+    if (!start.standalone && !activeTab()) {
+      await openFiles(await window.garnet.openDialog());
+      if (!activeTab()) return;
+    }
+    if (start.mode && host.modes.has(start.mode)) useApp.getState().set({ mode: start.mode });
+    if (start.command && host.commands.has(start.command)) execute(start.command);
+  };
+  const sidePanels = [
+    { id: 'Thumbnails', title: 'Thumbnails' },
+    { id: 'Bookmarks', title: 'Bookmarks' },
+    ...[...host.panels.left.values()]
+      .filter((p) => !['Bookmarks', 'Attachments', 'Layers'].includes(p.id))
+      .map((p) => ({ id: p.id, title: p.title })),
+    { id: 'Attachments', title: 'Attachments' },
+    { id: 'Layers', title: 'Layers' },
+    { id: 'Search results', title: 'Search results' },
+    { id: 'History', title: 'History' },
+  ];
+  const row = tab && job ? jobUnits(job, host, execute, selection) : null;
+  const tipText = !state.settings.showTips || !tab ? null : job ? job.tip : OPEN_TIP;
+  // The panel at the right holds the options of what is selected (a picture, a comment) and of the
+  // comment tool in use. Text has none there: its font and size are in the row of tools.
+  const optionsFor = selection.filter((item) => host.inspectors.has(item.kind));
+  // The button that opens it is there only when it has something to show.
+  const hasOptions =
+    state.mode === 'Comment' ||
+    (['Edit', 'Fill & Sign'].includes(state.mode) && optionsFor.length > 0);
   return (
     <div
       className={`app ${state.presentation ? 'presentation' : ''}${mac ? ' mac' : ''}${fullscreen ? ' fullscreen' : ''}`}
@@ -864,6 +935,60 @@ export function App() {
         <div className="brand">
           <img src={appMarkSmall} alt="" />
           <span>Garnet PDF</span>
+        </div>
+        {/* The file row: the same on every screen, with or without a document. */}
+        <div className="file-row" role="toolbar" aria-label="File">
+          <FileButton
+            label="Open files"
+            word="Open"
+            shortcut="Ctrl+O"
+            onClick={() => execute('view.open')}
+          >
+            <FolderOpen size={16} />
+          </FileButton>
+          <FileButton
+            label="Save"
+            shortcut="Ctrl+S"
+            disabled={!tab}
+            onClick={() => execute('view.save')}
+          >
+            <Save size={16} />
+          </FileButton>
+          <FileButton
+            label="Save as"
+            shortcut="Ctrl+Shift+S"
+            disabled={!tab}
+            onClick={() => execute('view.saveAs')}
+          >
+            <SaveAll size={16} />
+          </FileButton>
+          <FileButton
+            label="Print"
+            shortcut="Ctrl+P"
+            disabled={!tab}
+            onClick={() => execute('view.print')}
+          >
+            <Printer size={16} />
+          </FileButton>
+          <span className="separator" />
+          <FileButton
+            label="Undo"
+            shortcut="Ctrl+Z"
+            small
+            disabled={!canUndo}
+            onClick={() => execute('view.undo')}
+          >
+            <Undo2 size={16} />
+          </FileButton>
+          <FileButton
+            label="Redo"
+            shortcut="Ctrl+Shift+Z"
+            small
+            disabled={!canRedo}
+            onClick={() => execute('view.redo')}
+          >
+            <Redo2 size={16} />
+          </FileButton>
         </div>
         <Tabs>
           {state.tabs.map((t) => (
@@ -890,6 +1015,7 @@ export function App() {
               <button
                 role="tab"
                 aria-selected={t.info.docId === state.activeId}
+                title={t.file.name}
                 onClick={() => {
                   state.set({ activeId: t.info.docId, hits: [], query: '' });
                   host.ctx.selection.set([]);
@@ -908,9 +1034,31 @@ export function App() {
             </div>
           ))}
         </Tabs>
-        <IconButton label="Open files" shortcut="Ctrl+O" onClick={() => execute('view.open')}>
-          <Plus size={16} />
-        </IconButton>
+        {/*
+          A place that is always empty, at every window width and with any number of tabs: taken hold of
+          here, the window moves. The buttons of the file row fill what used to be the empty middle of
+          the bar, and a bar with nothing to take hold of cannot be moved.
+        */}
+        <div className="titlebar-grip" data-testid="titlebar-grip" aria-hidden="true" />
+        <div className="file-row file-row-end" role="toolbar" aria-label="Find and settings">
+          {tab ? (
+            <FileButton
+              label="Find a word"
+              shortcut="Ctrl+F"
+              small
+              onClick={() => execute('view.find')}
+            >
+              <Search size={16} />
+            </FileButton>
+          ) : (
+            <FileButton label="Find a tool" shortcut="Ctrl+K" onClick={() => setFindTool(true)}>
+              <Lightbulb size={16} className="bulb" />
+            </FileButton>
+          )}
+          <FileButton label="Settings" small onClick={() => setSettingsOpen(true)}>
+            <Settings size={16} />
+          </FileButton>
+        </div>
         <div
           className="window-controls"
           style={state.platform === 'win32' ? { visibility: 'hidden', width: 138 } : undefined}
@@ -932,108 +1080,40 @@ export function App() {
           </IconButton>
         </div>
       </header>
-      <div className="mode-row">
-        <SegmentedControl
-          label="Modes"
-          options={[...host.modes.keys()]}
-          value={state.mode}
-          onChange={(mode) => state.set({ mode })}
-        />
-        <Toolbar label="File actions">
-          <IconButton label="Open files" shortcut="Ctrl+O" onClick={() => execute('view.open')}>
-            <FolderOpen size={17} />
-          </IconButton>
-          <IconButton
-            label="Save"
-            shortcut="Ctrl+S"
-            disabled={!tab}
-            onClick={() => execute('view.save')}
-          >
-            <Check size={17} />
-          </IconButton>
-          <IconButton label="Command palette" shortcut="Ctrl+K" onClick={() => setPalette(true)}>
-            <Search size={17} />
-          </IconButton>
-          <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
-            <Settings size={17} />
-          </IconButton>
-        </Toolbar>
-      </div>
       {tab && (
+        <JobBar
+          mode={state.mode}
+          onMode={(mode) => state.set({ mode })}
+          onFindTool={() => setFindTool(true)}
+        />
+      )}
+      {tab && job && row && (
         <div className="context-toolbar">
-          <Toolbar label={`${state.mode} tools`}>
-            {(host.toolbar.get(state.mode) || []).map((item) => {
-              const command = host.commands.get(item.command);
-              if (!command) return null;
-              const Icon = command.icon;
-              return (
-                <Button
-                  key={item.id}
-                  // In a window up to 1100 pixels wide only the picture of the button is shown. Its
-                  // name then came from the tooltip, which has other words ("Rotate pages right" for
-                  // "Rotate right", and the shortcut where there is one), so a screen reader, and
-                  // anything else that asks for the button by its name, met another name on a small
-                  // screen. The name is the same at every width.
-                  aria-label={item.label || command.title}
-                  title={
-                    command.shortcut
-                      ? `${command.title} (${keys(command.shortcut)})`
-                      : command.title
-                  }
-                  onClick={() => execute(command.id)}
+          <ToolRow
+            label={`${job.label} tools`}
+            units={row.units}
+            more={row.more}
+            moreLabel={job.moreLabel}
+            trailing={
+              hasOptions ? (
+                <button
+                  type="button"
+                  className="tool options-toggle"
+                  aria-label="Options"
+                  aria-pressed={state.inspector}
+                  title="Options for what is selected"
+                  onClick={() => state.set({ inspector: !state.inspector })}
                 >
-                  {Icon && <Icon size={16} />}
-                  <span>{item.label || command.title}</span>
-                </Button>
-              );
-            })}
-            {!host.toolbar.get(state.mode)?.length && (
-              <span className="context-placeholder">
-                {state.mode === 'Edit'
-                  ? 'Select an object on the page to edit it.'
-                  : `${state.mode} tools will appear here when installed.`}
-              </span>
-            )}
-          </Toolbar>
-          <Toolbar label="View controls">
-            <IconButton label="Zoom out" onClick={() => execute('view.zoomOut')}>
-              <Minus size={15} />
-            </IconButton>
-            <select
-              aria-label="Zoom"
-              className="zoom-select"
-              data-zoom={tab.zoom}
-              value={tab.fit ? `fit-${tab.fit}` : String(tab.zoom)}
-              onChange={(e) => setZoom(e.target.value)}
-            >
-              {!tab.fit &&
-                ![0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].includes(tab.zoom) && (
-                  <option value={tab.zoom}>{Math.round(tab.zoom * 100)}%</option>
-                )}
-              {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].map((v) => (
-                <option key={v} value={v}>
-                  {v * 100}%
-                </option>
-              ))}
-              <option value="fit-width">
-                Fit width{tab.fit === 'width' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
-              </option>
-              <option value="fit-page">
-                Fit page{tab.fit === 'page' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
-              </option>
-            </select>
-            <IconButton label="Zoom in" onClick={() => execute('view.zoomIn')}>
-              <Plus size={15} />
-            </IconButton>
-            <span className="separator" />
-            <IconButton
-              label="Inspector"
-              onClick={() => state.set({ inspector: !state.inspector })}
-            >
-              <PanelRight size={16} />
-            </IconButton>
-          </Toolbar>
+                  <SlidersHorizontal size={16} />
+                  <span>Options</span>
+                </button>
+              ) : null
+            }
+          />
         </div>
+      )}
+      {tipText && (
+        <Tip text={tipText} onHide={() => void host.ctx.settings.set({ showTips: false })} />
       )}
       {tab?.info.repaired && (
         <div className="notice" role="status">
@@ -1047,46 +1127,15 @@ export function App() {
       )}
       {tab ? (
         <div className="workspace">
-          <nav className="sidebar-rail" aria-label="Document panels">
-            {(
-              [
-                ['Thumbnails', FileText],
-                ['Bookmarks', Bookmark],
-                ['Attachments', Paperclip],
-                ['Layers', Layers],
-                ['Search results', Search],
-                ['History', History],
-              ] as const
-            ).map(([name, Icon]) => (
-              <IconButton
-                key={name}
-                label={name}
-                className={`icon-button ${state.sidebar === name ? 'selected' : ''}`}
-                onClick={() => state.set({ sidebar: state.sidebar === name ? '' : name })}
-              >
-                <Icon size={17} />
-              </IconButton>
-            ))}
-            {[...host.panels.left.values()]
-              .filter((p) => !['Bookmarks', 'Attachments', 'Layers'].includes(p.id))
-              .map((p) => {
-                const Icon = p.icon ?? PanelLeft;
-                return (
-                  <IconButton
-                    key={p.id}
-                    label={p.title}
-                    className={`icon-button ${state.sidebar === p.id ? 'selected' : ''}`}
-                    onClick={() => state.set({ sidebar: state.sidebar === p.id ? '' : p.id })}
-                  >
-                    <Icon size={17} />
-                  </IconButton>
-                );
-              })}
-          </nav>
           {state.sidebar && (
-            <aside className="sidebar-content">
-              <h2 className="panel-title">{state.sidebar}</h2>
-              <div className="sidebar-scroll">
+            <aside className="sidebar-content" aria-label="Side panel">
+              <SideTabs
+                current={state.sidebar}
+                panels={sidePanels}
+                onPick={(id) => state.set({ sidebar: id })}
+                onHide={() => state.set({ sidebar: '' })}
+              />
+              <div className="sidebar-scroll" data-panel={state.sidebar}>
                 {state.sidebar === 'Thumbnails' ? (
                   <ThumbnailSidebar tab={tab} />
                 ) : state.sidebar === 'Bookmarks' && !host.panels.left.has('Bookmarks') ? (
@@ -1149,21 +1198,20 @@ export function App() {
                     return <Component />;
                   })()
                 ) : (
-                  <EmptyState>
-                    This panel will be available with the document tools package.
-                  </EmptyState>
+                  <EmptyState>Nothing to show here.</EmptyState>
                 )}
               </div>
             </aside>
           )}
           <div className="viewer-container">
             <Viewer tab={tab} />
+            <SelectionBar run={execute} />
             {state.findOpen && (
               <div className="findbar">
                 <Search size={15} />
                 <input
                   aria-label="Find text"
-                  placeholder="Find in document"
+                  placeholder="Find a word"
                   autoFocus
                   value={state.query}
                   onChange={(e) => state.set({ query: e.target.value })}
@@ -1218,108 +1266,42 @@ export function App() {
               </div>
             )}
           </div>
-          {state.inspector && (
-            <aside className="inspector">
-              <h2>Inspector</h2>
-              {host.ctx.selection.get().length ? (
-                host.ctx.selection.get().map((item) => {
-                  const Component = host.inspectors.get(item.kind);
-                  return Component ? (
-                    <Component key={item.id} selection={[item]} />
-                  ) : (
-                    <div key={item.id}>
-                      <p>{item.kind}</p>
-                      <p className="muted">
-                        {Math.round(item.bounds[2] - item.bounds[0])} ×{' '}
-                        {Math.round(item.bounds[3] - item.bounds[1])} pt
-                      </p>
-                    </div>
-                  );
-                })
-              ) : (
-                <EmptyState>Select an object to see its properties.</EmptyState>
-              )}
-              {[...host.panels.right.values()].map((p) => (
-                <p.component key={p.id} />
-              ))}
+          {state.inspector && hasOptions && (
+            <aside className="inspector" aria-label="Options">
+              <header className="inspector-head">
+                <h2>Options</h2>
+                <IconButton label="Close options" onClick={() => state.set({ inspector: false })}>
+                  <X size={14} />
+                </IconButton>
+              </header>
+              <div className="inspector-body">
+                {optionsFor.map((item) => {
+                  const Component = host.inspectors.get(item.kind)!;
+                  return <Component key={item.id} selection={[item]} />;
+                })}
+                {[...host.panels.right.values()].map((p) => (
+                  <p.component key={p.id} />
+                ))}
+                {/* shown only while nothing above has anything to show (layout.css) */}
+                <EmptyState>
+                  {state.mode === 'Comment'
+                    ? 'Pick a tool, or click a comment, to see its options.'
+                    : 'Click something on the page to see its options.'}
+                </EmptyState>
+              </div>
             </aside>
           )}
         </div>
       ) : (
-        <main className="start" data-testid="start-screen">
-          <section className="start-intro">
-            <img className="start-mark" src={appMark} alt="" />
-            <h1>
-              Your documents.
-              <br />
-              <span className="start-accent">Your workspace.</span>
-            </h1>
-            <p>Read, arrange and work with your PDFs. Everything stays on your computer.</p>
-            <Button className="primary open-primary" onClick={() => execute('view.open')}>
-              <FolderOpen size={17} />
-              Open files<span className="shortcut">{keys('Ctrl+O')}</span>
-            </Button>
-            <div className="start-actions">
-              <Button
-                onClick={() =>
-                  host.commands.has('organize.combine')
-                    ? execute('organize.combine')
-                    : toast('Combine files will be added by the Organize package.')
-                }
-              >
-                <FilePlus2 size={16} />
-                Combine files
-              </Button>
-              <Button
-                onClick={() =>
-                  execute(
-                    host.commands.has('export.imagesToPdf') ? 'export.imagesToPdf' : 'view.open',
-                  )
-                }
-              >
-                <FileImage size={16} />
-                Create PDF from images
-              </Button>
-            </div>
-            <div className="start-footer">
-              <ShieldCheck size={14} />
-              Offline by design. No account needed.
-            </div>
-          </section>
-          <section className="recent-section">
-            <div className="recent-heading">
-              <h2>Recent documents</h2>
-              <span>On this computer</span>
-            </div>
-            {!recent.length && (
-              <p className="muted" style={{ fontSize: 12, marginTop: 16 }}>
-                No recent documents yet.
-              </p>
-            )}
-            {recent.slice(0, 5).map((file) => (
-              <button
-                className="recent-file"
-                key={file.handle}
-                onClick={() => void openFiles([file])}
-              >
-                {file.thumbnail ? <img src={file.thumbnail} alt="" /> : <FileText size={25} />}
-                <div>
-                  <span>{file.name}</span>
-                  <small>
-                    {new Date(file.lastOpened).toLocaleDateString()} ·{' '}
-                    {Math.max(1, Math.round(file.size / 1024))} KB
-                  </small>
-                </div>
-                <ChevronRight size={15} />
-              </button>
-            ))}
-            <div className="drop-zone">
-              <Upload size={24} />
-              <span>Drop PDFs or images here</span>
-              <span className="muted">Or choose a file to get started</span>
-            </div>
-          </section>
-        </main>
+        <StartScreen
+          recent={recent}
+          onOpen={() => execute('view.open')}
+          onOpenRecent={(file) => void openFiles([file])}
+          onPictures={() =>
+            execute(host.commands.has('export.imagesToPdf') ? 'export.imagesToPdf' : 'view.open')
+          }
+          onJob={(start) => void startJob(start).catch((e) => toast(String(e)))}
+        />
       )}
       <footer className="statusbar">
         <div>
@@ -1355,10 +1337,6 @@ export function App() {
               >
                 <ChevronRight size={13} />
               </IconButton>
-              <span>
-                {activePage &&
-                  `${Math.round(activePage.width)} × ${Math.round(activePage.height)} pt`}
-              </span>
             </>
           ) : (
             <span>Ready</span>
@@ -1367,14 +1345,59 @@ export function App() {
         <div>
           {tab && (
             <>
-              <span>{tab.layout.replace('-', ' ')}</span>
               <span className={`save-state ${tab.info.dirty ? 'unsaved' : ''}`}>
-                {tab.info.dirty ? 'Unsaved changes' : 'All changes saved'}
+                {tab.info.dirty ? 'Not saved yet' : 'Saved'}
               </span>
+              <span className="separator" />
             </>
           )}
-          <ShieldCheck size={12} className="local-mark" />
-          <span>Local workspace</span>
+          <span className="status-private">
+            <ShieldCheck size={13} className="local-mark" />
+            Nothing leaves this computer
+          </span>
+          {tab && (
+            <>
+              <span className="separator status-private" />
+              <ViewMenu
+                tab={tab}
+                hand={state.hand}
+                sidebar={!!state.sidebar}
+                onLayout={(layout) => state.updateTab(tab.info.docId, { layout })}
+                run={execute}
+              />
+              <div className="status-zoom" role="group" aria-label="Zoom controls">
+                <IconButton label="Zoom out" onClick={() => execute('view.zoomOut')}>
+                  <Minus size={14} />
+                </IconButton>
+                <select
+                  aria-label="Zoom"
+                  className="zoom-select"
+                  data-zoom={tab.zoom}
+                  value={tab.fit ? `fit-${tab.fit}` : String(tab.zoom)}
+                  onChange={(e) => setZoom(e.target.value)}
+                >
+                  {!tab.fit &&
+                    ![0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].includes(
+                      tab.zoom,
+                    ) && <option value={tab.zoom}>{Math.round(tab.zoom * 100)}%</option>}
+                  {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].map((v) => (
+                    <option key={v} value={v}>
+                      {v * 100}%
+                    </option>
+                  ))}
+                  <option value="fit-width">
+                    Fit width{tab.fit === 'width' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
+                  </option>
+                  <option value="fit-page">
+                    Fit page{tab.fit === 'page' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
+                  </option>
+                </select>
+                <IconButton label="Zoom in" onClick={() => execute('view.zoomIn')}>
+                  <Plus size={14} />
+                </IconButton>
+              </div>
+            </>
+          )}
         </div>
       </footer>
       {settingsOpen && (
@@ -1445,6 +1468,16 @@ export function App() {
             />
           </label>
           <p className="settings-help">Scripts inside PDF files are switched off by default.</p>
+          <label className="field">
+            Show tips
+            <input
+              type="checkbox"
+              aria-label="Show tips"
+              checked={state.settings.showTips}
+              onChange={(e) => void host.ctx.settings.set({ showTips: e.target.checked })}
+            />
+          </label>
+          <p className="settings-help">One line under the tools that says what to do next.</p>
           <SpellingSettings />
           <About />
         </Dialog>
@@ -1456,33 +1489,13 @@ export function App() {
           </div>
         </Dialog>
       )}
-      {palette && (
-        <Dialog title="Commands" onClose={() => setPalette(false)}>
-          <input
-            className="palette-input"
-            aria-label="Search commands"
-            placeholder="Search commands..."
-            value={paletteQuery}
-            onChange={(e) => setPaletteQuery(e.target.value)}
-          />
-          <div className="palette-results">
-            {[...host.commands.values()]
-              .filter((c) => c.title.toLowerCase().includes(paletteQuery.toLowerCase()))
-              .map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => {
-                    setPalette(false);
-                    execute(c.id);
-                  }}
-                >
-                  {c.icon ? <c.icon size={16} /> : <ListFilter size={16} />}
-                  <span>{c.title}</span>
-                  <span className="shortcut">{c.shortcut && keys(c.shortcut)}</span>
-                </button>
-              ))}
-          </div>
-        </Dialog>
+      {findTool && (
+        <FindTool
+          host={host}
+          hasDocument={!!tab}
+          onClose={() => setFindTool(false)}
+          run={execute}
+        />
       )}
       {recoveries.length > 0 && (
         <Dialog title="Restore recovered documents?" onClose={() => setRecoveries([])}>

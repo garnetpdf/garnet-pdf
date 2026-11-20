@@ -90,31 +90,11 @@ export const COMMENT_TOOLS: ToolDef[] = [
 ];
 
 const MODE = 'Comment';
-const titleOf = (tool: CommentTool) => COMMENT_TOOLS.find((t) => t.tool === tool)?.title ?? '';
 
-/** Marks the active tool button (the shell toolbar has no pressed state for plugin buttons). */
+/** Says which tool is in use (its button is shown pressed by the row of tools: see `active` below). */
 function markActive(tool: CommentTool | null) {
-  const id = 'garnet-comment-active-tool';
-  let style = document.getElementById(id) as HTMLStyleElement | null;
-  if (!style) {
-    style = document.createElement('style');
-    style.id = id;
-    document.head.appendChild(style);
-  }
-  const title = tool ? titleOf(tool).replace(/"/g, '') : '';
-  style.textContent = title
-    ? `.context-toolbar [aria-label='Comment tools'] button[title="${title}"]{background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}`
-    : '';
   if (tool) document.documentElement.dataset.commentTool = tool;
   else delete document.documentElement.dataset.commentTool;
-  requestAnimationFrame(() => {
-    document
-      .querySelectorAll<HTMLButtonElement>(".context-toolbar [aria-label='Comment tools'] button")
-      .forEach((button) => {
-        const own = COMMENT_TOOLS.some((t) => t.title === button.title);
-        if (own) button.setAttribute('aria-pressed', String(!!title && button.title === title));
-      });
-  });
 }
 
 export default definePlugin({
@@ -145,7 +125,21 @@ export default definePlugin({
         title: def.title,
         icon: def.icon,
         enabled: () => !!ctx.documents.active(),
+        // Select is the tool in hand when no other is: it has no button of its own to show pressed.
+        active: () =>
+          def.tool !== 'select' &&
+          useApp.getState().mode === MODE &&
+          ctx.tools.active() === `comment.${def.tool}`,
         run: () => {
+          // Choosing the tool in use a second time puts it down.
+          if (
+            def.tool !== 'select' &&
+            useApp.getState().mode === MODE &&
+            ctx.tools.active() === `comment.${def.tool}`
+          ) {
+            activateTool('select');
+            return;
+          }
           if (def.tool !== 'stamp') {
             activateTool(def.tool);
             return;
@@ -168,9 +162,10 @@ export default definePlugin({
       title: 'Comments list',
       icon: MessagesSquare,
       enabled: () => !!ctx.documents.active(),
+      active: () => useApp.getState().sidebar === 'Comments',
       run: () => {
         const app = useApp.getState();
-        app.set({ sidebar: app.sidebar === 'Comments' ? '' : 'Comments' });
+        app.set({ sidebar: app.sidebar === 'Comments' ? 'Thumbnails' : 'Comments' });
       },
     });
     ctx.toolbar.addItem(MODE, { id: 'comment.list', command: 'comment.list' });
@@ -182,12 +177,12 @@ export default definePlugin({
       run: async () => {
         const count = useAnnots.getState().items.filter((a) => a.irt === undefined && !a.fillSign).length;
         if (!count) {
-          ctx.ui.toast('There are no comments to flatten.');
+          ctx.ui.toast('There are no comments to make permanent.');
           return;
         }
         if (await confirmFlatten(count === 1 ? 'the comment' : `all ${count} comments`)) {
           const baked = await flattenAnnotations('comments');
-          if (baked) ctx.ui.toast(`${baked} ${baked === 1 ? 'comment' : 'comments'} flattened into the page.`);
+          if (baked) ctx.ui.toast(`${baked} ${baked === 1 ? 'comment is' : 'comments are'} now part of the page.`);
         }
       },
     });
@@ -248,7 +243,6 @@ export default definePlugin({
       leave();
       setToolApi({ activate: () => {} });
       disposers.reverse().forEach((d) => d());
-      document.getElementById('garnet-comment-active-tool')?.remove();
     };
   },
 });

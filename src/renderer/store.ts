@@ -46,6 +46,7 @@ export const useApp = create<AppState>((set) => ({
     authorName: '',
     enableJavaScript: false,
     recoveryIntervalSeconds: 60,
+    showTips: true,
   },
   query: '',
   hits: [],

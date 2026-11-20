@@ -128,41 +128,44 @@ function SelectionBar({ page, quads, text }: { page: EditPage; quads: number[][]
   const last = quadBox(quads[quads.length - 1]);
   const [, ph] = pageSize(page);
   const below = last[3] + 34 < ph;
+  // The same names as the tools of the row, each with its word.
   const items: [CommentTool, string, ReactNode][] = [
-    ['highlight', 'Highlight text', <Highlighter key="h" size={15} />],
-    ['underline', 'Underline text', <Underline key="u" size={15} />],
-    ['strike', 'Strike through text', <Strikethrough key="s" size={15} />],
-    ['squiggly', 'Squiggly underline', <Waves key="q" size={15} />],
+    ['highlight', 'Highlight', <Highlighter key="h" size={15} />],
+    ['underline', 'Underline', <Underline key="u" size={15} />],
+    ['strike', 'Strike through', <Strikethrough key="s" size={15} />],
+    ['squiggly', 'Squiggly line', <Waves key="q" size={15} />],
   ];
+  const at = pctRect(page, [last[2], below ? last[3] + 4 : last[1] - 34, last[2], below ? last[3] + 4 : last[1] - 34]);
   return (
     <div
       className="annot-selection-bar"
       role="toolbar"
       aria-label="Selected text"
-      style={{ ...pctRect(page, [last[2], below ? last[3] + 4 : last[1] - 34, last[2], below ? last[3] + 4 : last[1] - 34]) }}
+      // its right end at the end of the selection; never further left than the page (it is as wide as its words)
+      style={{ top: at.top, left: `max(${at.left}, min(100%, 510px))` }}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {items.map(([tool, label, icon]) => (
         <button
           key={tool}
-          className="icon-button"
           aria-label={label}
           title={label}
           onClick={() => void createMarkup(tool, { pageId: page.pageId, quads })}
         >
           {icon}
+          <span>{label}</span>
         </button>
       ))}
       <button
-        className="icon-button"
-        aria-label="Copy text"
-        title="Copy text"
+        aria-label="Copy"
+        title="Copy"
         onClick={() => {
           copyText(text);
           useAnnots.getState().set({ textSelection: null });
         }}
       >
         <Copy size={15} />
+        <span>Copy</span>
       </button>
     </div>
   );

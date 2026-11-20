@@ -50,6 +50,7 @@ const defaults: GarnetSettings = {
   authorName: '',
   enableJavaScript: false,
   recoveryIntervalSeconds: RECOVERY_INTERVAL_DEFAULT,
+  showTips: true,
 };
 
 const kindOf = (path: string): 'pdf' | 'image' | null => {
@@ -345,6 +346,7 @@ export class FileStore {
     )
       throw new Error('Choose a recovery interval between 15 seconds and 60 minutes.');
     next.enableJavaScript = Boolean(next.enableJavaScript);
+    next.showTips = Boolean(next.showTips);
     await this.writeJSON('settings.json', next);
     return next;
   }

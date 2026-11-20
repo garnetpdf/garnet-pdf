@@ -1,0 +1,924 @@
+/*
+ * The rows around the page (Garnet PDF 0.6): the file row that never changes, the six jobs, the row of
+ * tools of the job that is picked, the one-line tip, the names of the side panels, the bottom bar and
+ * the start screen. Colours, radius and type are the application's own tokens.
+ */
+
+/* Row 1: the file row. Which file am I in, and the things every file needs. */
+.titlebar {
+  gap: 2px;
+  padding: 0 8px 0 12px;
+  min-width: 0;
+}
+.brand {
+  padding: 0;
+  margin-right: 10px;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.1px;
+  flex: none;
+}
+.brand img {
+  width: 20px;
+  height: 20px;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.file-row-end {
+  margin: 0 6px 0 4px;
+}
+.file-row .separator {
+  margin: 0 6px;
+  flex: none;
+}
+.file-button {
+  height: 30px;
+  padding: 0 9px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+.file-button svg {
+  color: var(--text-muted);
+}
+.file-button svg.bulb,
+.find-tool svg {
+  color: var(--pending);
+}
+/*
+ * The strip of tabs. The file row leaves it less room than it had, so it scrolls sideways (the wheel
+ * moves it, and the tab in front is always brought into sight): no open document is ever out of reach.
+ * The tab in front keeps its name and its close button; the others give way first.
+ */
+.titlebar .tabs {
+  margin-left: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  min-width: 0;
+}
+.titlebar .tabs::-webkit-scrollbar {
+  display: none;
+}
+.document-tab {
+  min-width: 46px;
+  flex: 0 1 230px;
+}
+/* (as wide as its name, never wider than the strip: it is whole even where the strip is narrow) */
+.document-tab.active {
+  flex: 0 0 auto;
+  max-width: min(230px, 100%);
+}
+/* Always empty: the handle of the window (the rest of the bar is buttons and tabs). */
+.titlebar-grip {
+  flex: 0 0 72px;
+  align-self: stretch;
+}
+.document-tab > button:first-child {
+  min-width: 0;
+  font-weight: 500;
+}
+.document-tab .icon-button {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 3px;
+  margin-right: 4px;
+  flex: none;
+}
+
+/* Row 2: the jobs. */
+.jobbar {
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  min-width: 0;
+}
+.jobs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.job {
+  height: 44px;
+  padding: 0 13px 0 11px;
+  gap: 9px;
+  font-weight: 500;
+  font-size: 13.5px;
+  white-space: nowrap;
+  text-align: left;
+  flex: none;
+}
+.job svg {
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+}
+.job-name {
+  display: block;
+  line-height: 1.2;
+}
+.job small {
+  display: block;
+  margin-top: 1px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.job[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.job[aria-pressed='true'] svg {
+  color: var(--accent);
+}
+.job[aria-pressed='true'] small {
+  color: var(--accent);
+  opacity: 0.85;
+}
+.find-tool {
+  height: 32px;
+  width: 300px;
+  padding: 0 10px;
+  gap: 8px;
+  justify-content: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  flex: none;
+}
+.find-tool b {
+  font-weight: 500;
+  color: var(--text);
+}
+.find-tool-short {
+  display: none;
+}
+.find-tool kbd {
+  font:
+    500 11px Inter,
+    sans-serif;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: var(--surface);
+}
+
+/* Row 3: the tools of the chosen job. Every tool has a word. */
+.context-toolbar {
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+  gap: 8px;
+  justify-content: flex-start;
+  background: var(--surface);
+  min-width: 0;
+}
+.tool-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.tool-row {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  gap: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tool-row-trailing {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.tool-unit {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+/* 13 pixels wide with the line in its middle: the row counts the width of each thing in it */
+.tool-sep {
+  width: 13px;
+  height: 20px;
+  flex: none;
+  background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat;
+}
+.tool {
+  height: 30px;
+  padding: 0 8px;
+  gap: 6px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+.tool svg {
+  color: var(--text-muted);
+}
+.tool[aria-pressed='true'] {
+  background: var(--select-soft);
+  color: var(--select);
+}
+.tool[aria-pressed='true'] svg {
+  color: var(--select);
+}
+.has-menu .caret {
+  width: 12px;
+  height: 12px;
+  margin-left: -2px;
+}
+.tool-split {
+  display: inline-flex;
+  align-items: center;
+}
+.tool-split > .tool:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  padding-right: 5px;
+}
+.tool-split > .tool-caret {
+  padding: 0 5px 0 4px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.tool-split > .tool-caret .caret {
+  margin: 0;
+}
+
+/* A list opened from a button: More, Shapes, View, the other side panels. */
+.shell-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 210px;
+  max-width: min(360px, calc(100vw - 12px));
+  overflow: auto;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow:
+    0 6px 22px #101c3026,
+    0 1px 2px #101c3014;
+}
+.shell-menu button[role^='menuitem'] {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 9px;
+  gap: 9px;
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.shell-menu-icon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  flex: none;
+  color: var(--text-muted);
+}
+.shell-menu-text {
+  flex: 1;
+}
+.shell-menu button[aria-checked='true'],
+.shell-menu button[aria-pressed='true'] {
+  color: var(--select);
+}
+.shell-menu button[aria-checked='true'] .shell-menu-icon,
+.shell-menu button[aria-pressed='true'] .shell-menu-icon {
+  color: var(--select);
+}
+.shell-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+.shell-menu-head {
+  padding: 7px 9px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.more-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 9px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Font and size of the text being changed: in the row, by themselves. */
+/* (No margins on the things of the row: the row counts their widths to know what fits.) */
+.text-format {
+  flex: none;
+}
+.tool-unit:has(.text-format) {
+  padding-right: 4px;
+}
+select.text-format {
+  height: 28px;
+  width: 110px;
+  padding: 2px 6px;
+  font-weight: 500;
+}
+.more-field select.text-format {
+  width: 170px;
+}
+.format-number .number-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.format-number input {
+  width: 56px;
+  height: 28px;
+  padding: 2px 6px;
+  font-weight: 500;
+  color: var(--text);
+}
+.format-labelled {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.format-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.format-seg button {
+  width: 30px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-muted);
+}
+.format-seg button[aria-pressed='true'] {
+  background: var(--select-soft);
+  color: var(--select);
+}
+.format-colour input[type='color'] {
+  width: 36px;
+  height: 28px;
+  padding: 3px;
+  cursor: pointer;
+}
+
+/* Done and Cancel beside the text being changed: Done is the filled one, Cancel a plain word. */
+/* (Weight 500, not bolder: the bar takes nothing from the paragraph it stands beside, and a test holds
+   every button of it under 600 so that a bold paragraph can never make it bold.) */
+.text-edit-actions button.primary {
+  padding: 2px 12px 2px 9px;
+  font-weight: 500;
+}
+.text-edit-cancel-icon {
+  display: none;
+}
+.text-edit-bar[data-layout='column'] .text-edit-cancel-icon {
+  display: block;
+}
+.text-edit-actions button:not(.primary) {
+  color: var(--text-muted);
+}
+
+/* One line that says what to do next. */
+.tip {
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 14px;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tip svg {
+  color: var(--select);
+}
+.tip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tip b {
+  color: var(--text);
+  font-weight: 600;
+}
+.tip-hide {
+  margin-left: auto;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  flex: none;
+}
+
+/* The side panel: names, not pictures. */
+.sidebar-content {
+  width: 244px;
+}
+.side-tabs {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  padding: 8px 4px 6px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.side-tab {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 4px;
+  gap: 2px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  flex: none;
+}
+.side-tab[aria-pressed='true'] {
+  background: var(--surface-muted);
+  color: var(--text);
+  font-weight: 600;
+}
+.side-tabs .side-close {
+  margin-left: auto;
+  width: 22px;
+  height: 24px;
+  min-height: 24px;
+  padding: 4px 3px;
+  color: var(--text-muted);
+  flex: none;
+}
+.sidebar-scroll {
+  padding-top: 10px;
+}
+
+/* The panel at the right: options of what is selected. */
+.inspector {
+  overflow: auto;
+  background: var(--surface);
+}
+.inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.inspector .inspector-head h2 {
+  margin: 0;
+  font-size: 13px;
+}
+/* "Click something..." shows only while no part of the panel has anything to show */
+.inspector-body > .empty-state:not(:only-child) {
+  display: none;
+}
+
+/* The bar on selected words. */
+.selection-bar {
+  position: absolute;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow:
+    0 6px 22px #101c3026,
+    0 1px 2px #101c3014;
+  white-space: nowrap;
+}
+.selection-bar .tool {
+  height: 28px;
+  min-height: 28px;
+}
+
+/* Bottom bar: where am I, is it saved, how big. */
+.statusbar {
+  font-size: 12px;
+  padding: 0 12px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.statusbar > div {
+  min-width: 0;
+}
+.statusbar .separator {
+  height: 14px;
+  margin: 0;
+}
+.statusbar .icon-button {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 3px;
+}
+.statusbar input {
+  font-weight: 500;
+  color: var(--text);
+}
+.status-private {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.status-button {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+.status-button svg {
+  color: var(--text-muted);
+}
+.status-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.zoom-select {
+  width: auto;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* Start screen: the approved hello, plus the jobs by name. */
+.start {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface);
+  display: flex;
+  justify-content: center;
+  padding: 20px 0;
+}
+.start-inner {
+  width: min(1080px, calc(100% - 96px));
+  margin: auto 0;
+}
+.start-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: 72px;
+  align-items: center;
+}
+.start-mark {
+  width: 56px;
+  height: 56px;
+  display: block;
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--accent) 24%, transparent));
+}
+.start-intro h1 {
+  margin: 16px 0 10px;
+  font-size: 38px;
+  line-height: 1.1;
+  letter-spacing: -1.1px;
+  font-weight: 700;
+}
+.start-accent {
+  color: var(--accent);
+}
+.start-intro p {
+  margin: 0 0 20px;
+  max-width: 430px;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.start-open {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.open-primary {
+  height: 42px;
+  padding: 0 20px;
+  gap: 9px;
+  border-radius: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.open-second {
+  height: 42px;
+  padding: 0 16px;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.open-second svg {
+  color: var(--text-muted);
+}
+.start-drop {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.recent-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.recent-heading h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.recent-heading span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.recent-none {
+  margin: 14px 4px;
+  font-size: 12.5px;
+}
+.recent-file {
+  display: flex;
+  width: 100%;
+  gap: 11px;
+  padding: 7px 6px;
+  border-radius: 8px;
+  justify-content: flex-start;
+  text-align: left;
+}
+.recent-file img {
+  width: 28px;
+  height: 36px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #101c3026;
+  flex: none;
+}
+.recent-file > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.recent-file > div span {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-file small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.recent-file > svg:last-child {
+  color: var(--text-muted);
+}
+.start-jobs {
+  margin-top: 38px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.start-jobs h2 {
+  margin: 0 0 14px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+.start-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.start-tile {
+  min-width: 0;
+  padding: 12px 14px;
+  gap: 12px;
+  justify-content: flex-start;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.start-tile:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--surface);
+}
+.start-tile-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+  flex: none;
+}
+.start-tile-text {
+  min-width: 0;
+}
+.start-tile b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+  white-space: nowrap;
+}
+.start-tile small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.start-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 18px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.start-footer svg {
+  color: var(--ok);
+}
+.palette-empty {
+  margin: 10px;
+  font-size: 12.5px;
+}
+
+/* Smaller windows: the words stay. What does not fit in the row of tools goes under More (ToolRow.tsx). */
+@media (max-width: 1400px) {
+  .find-tool {
+    width: 170px;
+  }
+  .find-tool-long {
+    display: none;
+  }
+  .find-tool-short {
+    display: inline;
+  }
+}
+@media (max-width: 1280px) {
+  .find-tool {
+    width: 128px;
+  }
+  .find-tool kbd {
+    display: none;
+  }
+}
+@media (max-width: 1220px) {
+  .job small {
+    display: none;
+  }
+  .job {
+    height: 34px;
+  }
+  .jobbar {
+    height: 46px;
+  }
+}
+@media (max-width: 1180px) {
+  .file-button-small > span {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .sidebar-content {
+    width: 186px;
+  }
+  .start-top {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 40px;
+  }
+  .start-intro h1 {
+    font-size: 32px;
+  }
+}
+@media (max-width: 960px) {
+  .brand > span {
+    display: none;
+  }
+  .brand {
+    margin-right: 4px;
+  }
+}
+@media (max-width: 900px) {
+  .job {
+    padding: 0 9px;
+  }
+  .job svg {
+    display: none;
+  }
+  .status-private {
+    display: none;
+  }
+  .titlebar .tabs {
+    margin-left: 4px;
+  }
+  .document-tab:not(.active) > button:first-child span,
+  .document-tab:not(.active) .icon-button {
+    display: none;
+  }
+  .document-tab:not(.active) {
+    min-width: 34px;
+    flex: none;
+  }
+  /* the handle of the window and the buttons of the file row give some of their room to the tabs */
+  .titlebar-grip {
+    flex-basis: 44px;
+  }
+  .file-button {
+    padding: 0 7px;
+  }
+  .start-inner {
+    width: calc(100% - 48px);
+  }
+  .start-tile small {
+    display: none;
+  }
+  .start-tile {
+    padding: 9px 10px;
+    gap: 9px;
+  }
+  .start-tile b {
+    font-size: 12.5px;
+  }
+  .start-jobs {
+    margin-top: 22px;
+    padding-top: 16px;
+  }
+  .start-intro h1 {
+    font-size: 28px;
+    margin: 10px 0 8px;
+  }
+  .start-intro p {
+    margin-bottom: 14px;
+  }
+  .start-drop {
+    display: none;
+  }
+  .start-mark {
+    width: 44px;
+    height: 44px;
+  }
+  .open-second {
+    padding: 0 12px;
+  }
+  .start-open {
+    gap: 10px;
+  }
+}

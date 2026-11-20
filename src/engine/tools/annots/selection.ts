@@ -185,3 +185,41 @@ export function selectText(lines: TextLine[], from: Point, to: Point): TextSelec
   }
   return { quads, text: pieces.filter(Boolean).join('\n'), count };
 }
+
+/**
+ * The quad over the characters of one line between two places in its text (counted as the text
+ * layer counts them: UTF-16 units from the start of the line). Null when nothing visible lies there.
+ * Used for words selected on the page itself, where the selection is known as line and offsets.
+ */
+export function rangeQuad(line: TextLine, start: number, end: number): Quad | null {
+  const length = Math.hypot(line.direction[0], line.direction[1]) || 1;
+  const d: Point = [line.direction[0] / length, line.direction[1] / length];
+  const n: Point = [-d[1], d[0]];
+  let at = 0;
+  let u0 = Infinity,
+    u1 = -Infinity,
+    v0 = Infinity,
+    v1 = -Infinity;
+  for (const ch of line.chars) {
+    const from = at;
+    at += ch.c.length;
+    if (at <= start || from >= end || !ch.c.trim()) continue;
+    const q = ch.quad;
+    for (let i = 0; i < 8; i += 2) {
+      const corner: Point = [q[i], q[i + 1]];
+      const u = dot(corner, d),
+        v = dot(corner, n);
+      u0 = Math.min(u0, u);
+      u1 = Math.max(u1, u);
+      v0 = Math.min(v0, v);
+      v1 = Math.max(v1, v);
+    }
+  }
+  if (!Number.isFinite(u0)) return null;
+  const point = (u: number, v: number): Point => [u * d[0] + v * n[0], u * d[1] + v * n[1]];
+  const ul = point(u0, v0),
+    ur = point(u1, v0),
+    ll = point(u0, v1),
+    lr = point(u1, v1);
+  return [ul[0], ul[1], ur[0], ur[1], ll[0], ll[1], lr[0], lr[1]];
+}

@@ -15,7 +15,10 @@ import { sanitizeDocument } from './sanitize';
 import {
   AREA_TOOL,
   areaTool,
+  hasMarks,
+  MarkLabel,
   markSelection,
+  refreshMarks,
   refreshRecentThumbnail,
   watchSelection,
 } from './marking';
@@ -49,14 +52,13 @@ export default definePlugin({
         title: 'Mark area for redaction',
         label: 'Mark area',
         icon: SquareDashed,
+        active: () => ctx.tools.active() === AREA_TOOL,
         run: () => {
           const active = ctx.tools.active() === AREA_TOOL;
+          if (!active && useApp.getState().mode !== 'Protect')
+            useApp.getState().set({ mode: 'Protect' });
           ctx.tools.activate(active ? null : AREA_TOOL);
-          ctx.ui.toast(
-            active
-              ? 'Mark area is off.'
-              : 'Drag over the page to mark an area. Press Escape to stop.',
-          );
+          if (!active) ctx.ui.toast('Drag over what you want to hide. Press Escape to stop.');
         },
       },
       {
@@ -93,6 +95,29 @@ export default definePlugin({
       ctx.toolbar.addItem('Protect', { id: command.id, command: command.id, label }),
     ]);
     disposers.push(ctx.tools.register(areaTool(ctx)), watchSelection(ctx));
+    // The newest mark on a page says that it is only a mark. The list of marks is read again when the
+    // document changes while it has marks (an undo, a mark made from a search), when Protect is
+    // picked and when another document comes to the front.
+    let markTimer: ReturnType<typeof setTimeout> | undefined;
+    const marksSoon = () => {
+      clearTimeout(markTimer);
+      markTimer = setTimeout(() => void refreshMarks(ctx, ctx.documents.active()?.docId), 120);
+    };
+    disposers.push(
+      ctx.decorations.register('protect.mark-label', MarkLabel),
+      ctx.documents.subscribe('changed', (doc) => {
+        if (hasMarks(doc.docId) || useApp.getState().mode === 'Protect') marksSoon();
+      }),
+      ctx.documents.subscribe('closed', () => marksSoon()),
+      useApp.subscribe((state, previous) => {
+        if (
+          (state.mode === 'Protect' && previous.mode !== 'Protect') ||
+          (state.activeId !== previous.activeId && state.mode === 'Protect')
+        )
+          marksSoon();
+      }),
+      () => clearTimeout(markTimer),
+    );
     const stopTool = () => {
       if (ctx.tools.active() === AREA_TOOL) ctx.tools.activate(null);
     };

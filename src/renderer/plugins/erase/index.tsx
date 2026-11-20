@@ -174,11 +174,11 @@ export default definePlugin({
         title: 'Remove logo or stamp',
         icon: Eraser,
         enabled: () => !!ctx.documents.active(),
+        active: () => ctx.tools.active() === ERASE_TOOL,
         run: () => {
           const active = ctx.tools.active() === ERASE_TOOL;
           if (active) {
             stop();
-            ctx.ui.toast('Remove logo or stamp is off.');
             return;
           }
           if (useApp.getState().mode !== 'Edit') useApp.getState().set({ mode: 'Edit' });

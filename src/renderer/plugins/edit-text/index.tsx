@@ -8,11 +8,24 @@ import {
   type CSSProperties,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Check, GripHorizontal, Italic, Plus, X } from 'lucide-react';
-import { Button, ColorPicker, NumberInput, Panel, SegmentedControl, Toolbar } from '../../ui';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Check,
+  GripHorizontal,
+  Italic,
+  Plus,
+  TextCursorInput,
+  X,
+} from 'lucide-react';
+import { Button, ColorPicker, NumberInput } from '../../ui';
 import {
   definePlugin,
   type EditPage,
+  type FormatUnit,
   type Matrix,
   type Point,
   type Rect,
@@ -38,6 +51,7 @@ import {
   type ViewTurn,
 } from './bar-placement';
 import { plainMessage } from './messages';
+import { useApp } from '../../store';
 import './text.css';
 
 const PROVIDER = 'edit-text.paragraphs';
@@ -76,6 +90,8 @@ type Session = {
   notice?: string;
 };
 const key = (page: EditPage) => `${page.docId}:${page.pageId}`;
+/** A number as people read it: at most two places after the point, no trailing noise. */
+const tidy = (value: number) => Math.round(value * 100) / 100;
 const rgbToHex = (c: readonly number[]) =>
   `#${c
     .map((x) =>
@@ -255,9 +271,19 @@ export default definePlugin({
     let version = 0;
     let savedRange: Range | null = null;
     let lastHit: { key: string; point: Point } | undefined;
+    // Which paragraphs are open: when that changes, the font and size appear in the row of tools or leave it.
+    let openNow = '';
     const notify = () => {
       version++;
       listeners.forEach((fn) => fn());
+      const open = [...sessions]
+        .filter(([, session]) => session.editing)
+        .map(([id]) => id)
+        .join('|');
+      if (open !== openNow) {
+        openNow = open;
+        ctx.formatBar.refresh();
+      }
     };
     const subscribe = (fn: () => void) => {
       listeners.add(fn);
@@ -856,7 +882,8 @@ export default definePlugin({
           if (root.current?.contains(target) || bar.current?.contains(target)) return;
           if (
             target instanceof Element &&
-            target.closest('.text-inspector, [aria-label="Inspector"]')
+            // the font and size of the row of tools, and a list opened from that row
+            target.closest('.text-format, .more-menu .more-field, .tool-row > button.has-menu')
           )
             return;
           if (composing) {
@@ -1067,7 +1094,7 @@ export default definePlugin({
               onPointerDown={(e) => {
                 e.stopPropagation();
                 if (s.dirty && s.paragraph) {
-                  ctx.ui.toast('Apply text changes before moving this paragraph.');
+                  ctx.ui.toast('Press Done before moving this paragraph.');
                   return;
                 }
                 moving = { id, startX: e.clientX, startY: e.clientY, scale };
@@ -1132,18 +1159,17 @@ export default definePlugin({
               <GripHorizontal size={14} />
             </div>
             <Button
-              aria-label="Apply"
-              title="Apply (Ctrl+Enter)"
-              // up in the toolbar it is the button that counts there
-              className={docked ? 'primary' : ''}
+              aria-label="Done"
+              title="Done (Ctrl+Enter)"
+              className="primary"
               onClick={() => void commit(id)}
             >
               <Check size={14} />
-              <span className="text-edit-label">Apply</span>
+              <span className="text-edit-label">Done</span>
             </Button>
             <Button aria-label="Cancel" title="Cancel (Esc)" onClick={() => close(id)}>
-              <X size={14} />
-              <span className="text-edit-label">Cancel</span>
+              <span className="text-edit-label text-edit-cancel">Cancel</span>
+              <X size={14} className="text-edit-cancel-icon" />
             </Button>
           </div>
           {s.notice && (
@@ -1296,18 +1322,19 @@ export default definePlugin({
       create(page, { bbox: pageRect, autoWidth: auto });
       ctx.tools.activate(null);
     };
-    function Inspector({ selection }: { selection: SelectionItem[] }) {
+    /**
+     * What the controls of the text being changed read and set. The controls sit in the row of tools
+     * above the page and show by themselves while a paragraph is open (they used to be in a side panel
+     * behind a button with no word).
+     */
+    function useTextFormat(selection: SelectionItem[]) {
       useSyncExternalStore(subscribe, snapshot);
       const item = selection[0];
       const p = item?.data as Paragraph | undefined;
-      const id = ctx.documents.active() ? `${ctx.documents.active()!.docId}:${item.pageId}` : '';
+      const id =
+        ctx.documents.active() && item ? `${ctx.documents.active()!.docId}:${item.pageId}` : '';
       const s = sessions.get(id);
-      const [system, setSystem] = useState<{ family: string; style: string; handle: string }[]>([]);
-      useEffect(() => {
-        void fontEntries().then(setSystem);
-      }, []);
-      if (!p) return null;
-      const st: TextStyle = s?.style || p.dominantStyle;
+      const st: TextStyle | undefined = s?.style || p?.dominantStyle;
       const selectionFlag = (field: 'bold' | 'italic', fallback: boolean) => {
         const current = window.getSelection();
         const range =
@@ -1349,6 +1376,22 @@ export default definePlugin({
           setSession(id, { style: { ...s.style, ...patch }, dirty: true });
         }
       };
+      return { p, id, s, st, selectionFlag, setStyle };
+    }
+    type FormatProps = { selection: SelectionItem[]; inMenu?: boolean };
+    /** A press on a button of the row leaves the words selected in the edit box as they are. */
+    const keepSelection = {
+      onPointerDownCapture: (e: { target: EventTarget; preventDefault(): void }) => {
+        if ((e.target as Element).closest('button')) e.preventDefault();
+      },
+    };
+    function FontUnit({ selection }: FormatProps) {
+      const { p, id, s, st, setStyle } = useTextFormat(selection);
+      const [system, setSystem] = useState<{ family: string; style: string; handle: string }[]>([]);
+      useEffect(() => {
+        void fontEntries().then(setSystem);
+      }, []);
+      if (!p || !st) return null;
       const fonts = [
         ...new Set([
           ...(cache.get(id)?.fonts.map((f) => f.baseName) || []),
@@ -1374,95 +1417,156 @@ export default definePlugin({
         setStyle({ family });
       };
       return (
-        <Panel title="Text">
-          <div
-            className="text-inspector"
-            onPointerDownCapture={(e) => {
-              if ((e.target as Element).closest('button')) e.preventDefault();
-            }}
-          >
-            <label>
-              Font
-              <select
-                aria-label="Font family"
-                value={currentFamily}
-                onChange={(e) => void chooseFamily(e.target.value)}
-              >
-                {fonts.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="text-field">
-              <span>Size</span>
-              <NumberInput
-                aria-label="Font size"
-                unit="pt"
-                min={1}
-                max={500}
-                value={st.size}
-                onChange={(e) => setStyle({ size: Number(e.target.value) })}
-              />
-            </div>
-            <label>
-              Colour
-              <ColorPicker
-                aria-label="Text colour"
-                value={rgbToHex(st.color)}
-                onChange={(e) => setStyle({ color: hexToRgb(e.target.value) })}
-              />
-            </label>
-            <Toolbar label="Text style">
-              <Button
-                aria-label="Bold"
-                aria-pressed={st.bold}
-                onClick={() => setStyle({ bold: !selectionFlag('bold', st.bold) })}
-              >
-                <Bold size={14} />
-              </Button>
-              <Button
-                aria-label="Italic"
-                aria-pressed={st.italic}
-                onClick={() => setStyle({ italic: !selectionFlag('italic', st.italic) })}
-              >
-                <Italic size={14} />
-              </Button>
-            </Toolbar>
-            <div className="text-field">
-              <span>Alignment</span>
-              <SegmentedControl
-                options={['left', 'centre', 'right', 'justified'] as const}
-                value={s?.alignment || p.alignment}
-                label="Text alignment"
-                onChange={(v) => setSession(id, { alignment: v, dirty: true })}
-              />
-            </div>
-            <div className="text-field">
-              <span>Line spacing</span>
-              <NumberInput
-                aria-label="Line spacing"
-                unit="pt"
-                min={1}
-                value={s?.leading || p.leading}
-                onChange={(e) => setSession(id, { leading: Number(e.target.value), dirty: true })}
-              />
-            </div>
-            <div className="text-field">
-              <span>Character spacing</span>
-              <NumberInput
-                aria-label="Character spacing"
-                unit="pt"
-                step="0.1"
-                value={st.charSpacing}
-                onChange={(e) => setStyle({ charSpacing: Number(e.target.value) })}
-              />
-            </div>
-          </div>
-        </Panel>
+        <select
+          className="text-format format-font"
+          aria-label="Font family"
+          title="Font"
+          value={currentFamily}
+          onChange={(e) => void chooseFamily(e.target.value)}
+        >
+          {fonts.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
       );
     }
+    function SizeUnit({ selection }: FormatProps) {
+      const { p, st, setStyle } = useTextFormat(selection);
+      if (!p || !st) return null;
+      return (
+        <span className="text-format format-number" title="Size of the letters">
+          <NumberInput
+            aria-label="Font size"
+            min={1}
+            max={500}
+            value={tidy(st.size)}
+            onChange={(e) => setStyle({ size: Number(e.target.value) })}
+          />
+        </span>
+      );
+    }
+    function StyleUnit({ selection }: FormatProps) {
+      const { p, st, selectionFlag, setStyle } = useTextFormat(selection);
+      if (!p || !st) return null;
+      return (
+        <span
+          className="text-format format-seg"
+          role="group"
+          aria-label="Text style"
+          {...keepSelection}
+        >
+          <Button
+            aria-label="Bold"
+            title="Bold"
+            aria-pressed={st.bold}
+            onClick={() => setStyle({ bold: !selectionFlag('bold', st.bold) })}
+          >
+            <Bold size={15} />
+          </Button>
+          <Button
+            aria-label="Italic"
+            title="Italic"
+            aria-pressed={st.italic}
+            onClick={() => setStyle({ italic: !selectionFlag('italic', st.italic) })}
+          >
+            <Italic size={15} />
+          </Button>
+        </span>
+      );
+    }
+    function ColourUnit({ selection }: FormatProps) {
+      const { p, st, setStyle } = useTextFormat(selection);
+      if (!p || !st) return null;
+      return (
+        <span className="text-format format-colour" title="Colour of the letters">
+          <ColorPicker
+            aria-label="Text colour"
+            value={rgbToHex(st.color)}
+            onChange={(e) => setStyle({ color: hexToRgb(e.target.value) })}
+          />
+        </span>
+      );
+    }
+    const ALIGN = [
+      ['left', 'Align left', AlignLeft],
+      ['centre', 'Centre', AlignCenter],
+      ['right', 'Align right', AlignRight],
+      ['justified', 'Justify', AlignJustify],
+    ] as const;
+    function AlignUnit({ selection }: FormatProps) {
+      const { p, id, s } = useTextFormat(selection);
+      if (!p) return null;
+      const now = s?.alignment || p.alignment;
+      return (
+        <span
+          className="text-format format-seg"
+          role="group"
+          aria-label="Text alignment"
+          {...keepSelection}
+        >
+          {ALIGN.map(([value, label, Icon]) => (
+            <Button
+              key={value}
+              aria-label={label}
+              title={label}
+              aria-pressed={now === value}
+              onClick={() => setSession(id, { alignment: value, dirty: true })}
+            >
+              <Icon size={15} />
+            </Button>
+          ))}
+        </span>
+      );
+    }
+    function SpacingUnit({ selection, inMenu }: FormatProps) {
+      const { p, id, s } = useTextFormat(selection);
+      if (!p) return null;
+      return (
+        <label
+          className="text-format format-number format-labelled"
+          title="Space between the lines"
+        >
+          {!inMenu && <span>Spacing</span>}
+          <NumberInput
+            aria-label="Line spacing"
+            min={1}
+            step="0.5"
+            // the engine measures it to many places; nobody needs "14.649999999999977"
+            value={tidy(s?.leading || p.leading)}
+            onChange={(e) => setSession(id, { leading: Number(e.target.value), dirty: true })}
+          />
+        </label>
+      );
+    }
+    function LettersUnit({ selection, inMenu }: FormatProps) {
+      const { p, st, setStyle } = useTextFormat(selection);
+      if (!p || !st) return null;
+      return (
+        <label
+          className="text-format format-number format-labelled"
+          title="Space between the letters"
+        >
+          {!inMenu && <span>Letters</span>}
+          <NumberInput
+            aria-label="Character spacing"
+            step="0.1"
+            value={tidy(st.charSpacing)}
+            onChange={(e) => setStyle({ charSpacing: Number(e.target.value) })}
+          />
+        </label>
+      );
+    }
+    const FORMAT_UNITS: FormatUnit[] = [
+      { id: 'font', label: 'Font', render: FontUnit },
+      { id: 'size', label: 'Size', render: SizeUnit },
+      { id: 'style', label: 'Bold and italic', render: StyleUnit },
+      { id: 'colour', label: 'Colour', render: ColourUnit },
+      { id: 'align', label: 'Alignment', fold: 1, render: AlignUnit },
+      { id: 'spacing', label: 'Line spacing', fold: 2, render: SpacingUnit },
+      { id: 'letters', label: 'Letter spacing', menuOnly: true, render: LettersUnit },
+    ];
     const provider = ctx.edit.registerProvider({
       id: PROVIDER,
       kinds: ['text'],
@@ -1523,7 +1627,12 @@ export default definePlugin({
       },
       overlay: EditorOverlay,
     });
-    ctx.inspector.register('text', Inspector);
+    // while a paragraph is open for editing: there is nothing to set the font of before that
+    ctx.formatBar.register('text', FORMAT_UNITS, (selection) => {
+      const item = selection[0];
+      const doc = ctx.documents.active();
+      return !!item && !!doc && !!sessions.get(`${doc.docId}:${item.pageId}`)?.editing;
+    });
     ctx.tools.register({
       id: 'edit-text.add',
       cursor: 'text',
@@ -1531,13 +1640,35 @@ export default definePlugin({
       onPointerMove: moveBox,
       onPointerUp: endBox,
     });
+    // "Edit text" is how changing a word starts: the job Edit with no other tool in hand, where a
+    // click on any text opens it. It had no button; nothing on screen said that this is how it works.
+    ctx.commands.register({
+      id: 'edit.text',
+      title: 'Edit text',
+      icon: TextCursorInput,
+      enabled: () => !!ctx.documents.active(),
+      active: () => useApp.getState().mode === 'Edit' && !ctx.tools.active(),
+      run: () => {
+        if (useApp.getState().mode !== 'Edit') useApp.getState().set({ mode: 'Edit' });
+        if (ctx.tools.active()) ctx.tools.activate(null);
+        if (useApp.getState().settings.showTips === false)
+          ctx.ui.toast('Click any text on the page to change it.');
+      },
+    });
     ctx.commands.register({
       id: 'edit-text.add',
       title: 'Add text box',
       icon: Plus,
+      enabled: () => !!ctx.documents.active(),
+      active: () => ctx.tools.active() === 'edit-text.add',
       run: () => {
+        if (ctx.tools.active() === 'edit-text.add') {
+          ctx.tools.activate(null);
+          return;
+        }
+        if (useApp.getState().mode !== 'Edit') useApp.getState().set({ mode: 'Edit' });
         ctx.tools.activate('edit-text.add');
-        ctx.ui.toast('Click for an automatic text box, or drag to set its width.');
+        ctx.ui.toast('Click where the new text goes, or drag to set its width.');
       },
     });
     ctx.toolbar.addItem('Edit', {
