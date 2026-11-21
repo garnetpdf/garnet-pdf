@@ -138,7 +138,8 @@
   gap: 6px;
   align-items: baseline;
   font-size: 11px;
-  color: var(--text-muted);
+  /* small words on the desk */
+  color: var(--desk-text-muted);
   font-variant-numeric: tabular-nums;
   max-width: 100%;
 }
@@ -235,7 +236,7 @@
   aspect-ratio: var(--ratio);
   background: #fff;
   border: 1px solid var(--border);
-  box-shadow: 0 1px 4px #10162129;
+  box-shadow: var(--small-page-shadow);
 }
 .page-strip-paper canvas {
   display: block;

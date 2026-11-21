@@ -38,21 +38,63 @@ export const TITLE_BAR_HEIGHT = 42;
 export const TRAFFIC_LIGHTS = { x: 14, y: (TITLE_BAR_HEIGHT - 14) / 2 };
 
 /**
+ * The colour of the window before its page is drawn (backgroundColor in index.ts), on every system and
+ * in both looks. On Windows the system's three window buttons start in it too, with dark symbols, so
+ * nothing stands out of the empty window while the app loads.
+ */
+export const WINDOW_BEFORE_LOAD = '#f7f8fa';
+const SYMBOLS_BEFORE_LOAD = '#273448';
+
+/**
+ * The file row behind the three window buttons that Windows draws (minimise, maximise, close): its
+ * colour and the colour of the buttons' symbols, in the light and in the dark look. Windows paints
+ * that strip in ONE flat colour, so these are the colours of the row itself at its right end:
+ * --frame and --frame-text in renderer/styles/tokens.css (a test keeps the two in step).
+ */
+export const FRAME_COLOURS = {
+  light: { color: '#150d10', symbolColor: '#f7f0f2' },
+  dark: { color: '#262a32', symbolColor: '#eef0f5' },
+} as const;
+
+/** The choice of a look in Settings. */
+export type Theme = 'light' | 'dark' | 'system';
+
+/** Whether the window shows its dark look: the person's choice, or the system's when left to it. */
+export function darkLook(theme: Theme, systemIsDark: boolean): boolean {
+  return theme === 'dark' || (theme === 'system' && systemIsDark);
+}
+
+/**
+ * The strip of the window buttons on Windows. It ends where the line under the file row begins (the
+ * row is TITLE_BAR_HEIGHT tall, its last pixel is that line), so the line runs on under the buttons.
+ * Without a look: as the window opens. With one (index.ts gives it as soon as the page is drawn and
+ * asks for its settings): the colours of the file row in that look.
+ */
+export function windowButtons(dark?: boolean): {
+  color: string;
+  symbolColor: string;
+  height: number;
+} {
+  const colours =
+    dark === undefined
+      ? { color: WINDOW_BEFORE_LOAD, symbolColor: SYMBOLS_BEFORE_LOAD }
+      : FRAME_COLOURS[dark ? 'dark' : 'light'];
+  return { ...colours, height: TITLE_BAR_HEIGHT - 1 };
+}
+
+/**
  * How the window frame is drawn on each system.
  * - Mac: the system's own window buttons stay, inset into the app's title bar. The window keeps its
  *   shadow, rounded corners, full screen and the double-click that zooms or minimises as the user
  *   chose in System Settings.
- * - Windows: the system draws minimise, maximise and close over the right end of the title bar.
+ * - Windows: the system draws minimise, maximise and close over the right end of the title bar: in the
+ *   colour of the empty window at first, then in the colours of the file row (see windowButtons).
  * - Linux: no frame; the app draws its own three buttons.
  */
 export function windowChrome(platform: NodeJS.Platform): BrowserWindowConstructorOptions {
   if (platform === 'darwin')
     return { titleBarStyle: 'hiddenInset', trafficLightPosition: { ...TRAFFIC_LIGHTS } };
-  if (platform === 'win32')
-    return {
-      titleBarStyle: 'hidden',
-      titleBarOverlay: { color: '#f7f8fa', symbolColor: '#273448', height: 46 },
-    };
+  if (platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: windowButtons() };
   return { titleBarStyle: 'hidden', frame: false };
 }
 

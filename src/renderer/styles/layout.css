@@ -7,8 +7,31 @@
 /* Row 1: the file row. Which file am I in, and the things every file needs. */
 .titlebar {
   gap: 2px;
-  padding: 0 8px 0 12px;
+  padding: 0 8px 1px 12px;
   min-width: 0;
+}
+/* Windows high contrast draws no shadows: there the line under the row is a border again, as it was. */
+@media (forced-colors: active) {
+  .titlebar {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0;
+  }
+}
+/*
+ * What stands on the frame reads the frame's colours through the usual names, so every button, picture
+ * and line in the row follows without a rule of its own. The strip of tabs and the tab in front are
+ * left out: that tab is a piece of the rows below and keeps their colours. So does a tab that pages are
+ * being dragged onto: it is lit in the light blue of a selection (organize.css) and keeps dark words.
+ */
+.titlebar > :not(.tabs),
+.titlebar .document-tab:not(.active, .organize-tab-target) {
+  --text: var(--frame-text);
+  --text-muted: var(--frame-text-muted);
+  --surface-muted: var(--frame-hover);
+  --border: var(--frame-border);
+  --pending: var(--frame-pending);
+  --focus: var(--frame-focus);
+  color: var(--text);
 }
 .brand {
   padding: 0;
@@ -190,7 +213,9 @@
   padding: 0 12px;
   gap: 8px;
   justify-content: flex-start;
-  background: var(--surface);
+  /* a light tint under the white row of jobs, so the two rows read as two */
+  background: var(--tools-tint);
+  --surface-muted: var(--tools-hover);
   min-width: 0;
 }
 .tool-row-wrap {
@@ -421,7 +446,8 @@ select.text-format {
   align-items: center;
   gap: 8px;
   padding: 0 8px 0 14px;
-  background: var(--surface-muted);
+  background: var(--tip-ground);
+  --surface-muted: var(--ground-hover);
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
   white-space: nowrap;
@@ -486,8 +512,11 @@ select.text-format {
   color: var(--text-muted);
   flex: none;
 }
+/* the small pages lie on a tint, as the page lies on the desk */
 .sidebar-scroll {
   padding-top: 10px;
+  background: var(--well);
+  --surface-muted: var(--tools-hover);
 }
 
 /* The panel at the right: options of what is selected. */
@@ -534,6 +563,8 @@ select.text-format {
 /* Bottom bar: where am I, is it saved, how big. */
 .statusbar {
   font-size: 12px;
+  background: var(--status-ground);
+  --surface-muted: var(--tools-hover);
   padding: 0 12px;
   white-space: nowrap;
   min-width: 0;
@@ -594,7 +625,8 @@ select.text-format {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: var(--surface);
+  /* the start screen: its buttons and tiles are white cards on a tint */
+  background: var(--start-ground);
   display: flex;
   justify-content: center;
   padding: 20px 0;
@@ -654,6 +686,7 @@ select.text-format {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
+  box-shadow: var(--card-shadow);
   font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -688,6 +721,7 @@ select.text-format {
   margin: 14px 4px;
   font-size: 12.5px;
 }
+/* (the list lies on the ground of the start screen, not on a card: the pointer shows a step darker) */
 .recent-file {
   display: flex;
   width: 100%;
@@ -696,6 +730,7 @@ select.text-format {
   border-radius: 8px;
   justify-content: flex-start;
   text-align: left;
+  --surface-muted: var(--ground-hover);
 }
 .recent-file img {
   width: 28px;
@@ -752,6 +787,7 @@ select.text-format {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
+  box-shadow: var(--card-shadow);
 }
 .start-tile:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));

@@ -1,4 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  session,
+  shell,
+} from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -17,7 +26,16 @@ import { registerWordIpc } from './ipc/word-files';
 import { NOTHING_KNOWN, registerSpellingIpc, Spelling, textMenuData } from './spelling';
 import { updateQuestion } from './updates';
 import { applyMenu } from './menu';
-import { APP_NAME, nameForKeychain, reportedPlatform, windowChrome } from './platform';
+import {
+  APP_NAME,
+  darkLook,
+  nameForKeychain,
+  reportedPlatform,
+  WINDOW_BEFORE_LOAD,
+  windowButtons,
+  windowChrome,
+  type Theme,
+} from './platform';
 import { smokeEnvironment } from './smoke';
 import { emptyMenuState, WEBSITE, type MenuState } from '../shared/menu';
 import {
@@ -349,6 +367,40 @@ function keepInterfaceSize(contents: Electron.WebContents): void {
   void contents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
 }
 
+/*
+ * Windows draws its three window buttons over the right end of the file row, in colours it is given.
+ * The window opens with them in the colour it has before its page is drawn (platform.ts): the window
+ * is made at once, without waiting for the settings file. The page, once drawn, asks for its settings;
+ * from then on the buttons wear the colours of the file row in the look that is shown, and follow it
+ * when the setting changes, or when the system changes its own look while the setting leaves the
+ * choice to the system.
+ */
+/** The look chosen in Settings, once the window has asked for its settings (until then: not known). */
+let lookChosen: Theme | null = null;
+/** The look the window buttons were last given (null: the colours the window opened with). */
+let buttonsDark: boolean | null = null;
+
+function matchWindowButtons(): void {
+  if (process.platform !== 'win32' || lookChosen === null) return;
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  const dark = darkLook(lookChosen, nativeTheme.shouldUseDarkColors);
+  if (dark === buttonsDark) return;
+  try {
+    window.setTitleBarOverlay(windowButtons(dark));
+    buttonsDark = dark;
+  } catch (error) {
+    // Only colours: the buttons keep the ones they had, and nothing else fails because of them.
+    console.error('The window buttons could not be given the colours of the file row:', error);
+  }
+}
+
+/** The settings as the window was just given them, or as it just saved them: its look is known. */
+function lookIs(theme: Theme): void {
+  lookChosen = theme;
+  matchWindowButtons();
+}
+
 async function createWindow(): Promise<void> {
   const window = new BrowserWindow({
     width: 1440,
@@ -356,7 +408,7 @@ async function createWindow(): Promise<void> {
     minWidth: 820,
     minHeight: 600,
     show: !smokeMode,
-    backgroundColor: '#f7f8fa',
+    backgroundColor: WINDOW_BEFORE_LOAD,
     title: APP_NAME,
     ...windowChrome(process.platform),
     webPreferences: {
@@ -369,6 +421,9 @@ async function createWindow(): Promise<void> {
     },
   });
   mainWindow = window;
+  // a new window: its page has not asked for its settings yet, its buttons are as it opened
+  lookChosen = null;
+  buttonsDark = null;
   closeAllowed = false;
   quitAfterClose = false;
   fileStore.setOwner(window.webContents.id);
@@ -729,7 +784,11 @@ function registerIpc(): void {
     (value) => fileStore.setView(value.handle, value.state),
   );
   handle('recent-remove', handleId, (value) => fileStore.removeRecent(value));
-  handle('settings-get', empty, () => fileStore.settings());
+  handle('settings-get', empty, async () => {
+    const settings = await fileStore.settings();
+    lookIs(settings.theme);
+    return settings;
+  });
   handle(
     'settings-set',
     z
@@ -749,7 +808,11 @@ function registerIpc(): void {
         showTips: z.boolean().optional(),
       })
       .strict(),
-    (value) => fileStore.setSettings(value),
+    async (value) => {
+      const saved = await fileStore.setSettings(value);
+      lookIs(saved.theme);
+      return saved;
+    },
   );
   handle('recovery-list', empty, () => fileStore.recoveryEntries());
   handle(
@@ -954,6 +1017,7 @@ app
     ses.setSpellCheckerLanguages([]);
     spelling.attach(ses);
     fileStore = new FileStore(app.getPath('userData'));
+    nativeTheme.on('updated', matchWindowButtons);
     fontStore = new FontStore();
     backups = new BackupStore(join(app.getPath('userData'), 'backups'));
     installProtocol();

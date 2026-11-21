@@ -27,11 +27,11 @@
   color-scheme: light;
   --surface: #fff;
   --surface-raised: #fff;
-  --surface-muted: #f5f6f8;
-  --canvas: #e9ebef;
+  --surface-muted: #eef0f4;
+  --canvas: #cfd4dc;
   --text: #222733;
   --text-muted: #626b7a;
-  --border: #d9dde5;
+  --border: #c5cad4;
   /* Brand accent (the red of the app icon): active mode, main buttons, small marks. Used sparingly. */
   --accent: #d11f2d;
   --accent-hover: #b01823;
@@ -52,6 +52,43 @@
   --warning-bg: #fff4d6;
   --focus: #3473eb;
   --shadow: 0 4px 16px #101c3012;
+  /*
+   * The light look in three levels (0.6.1). The frame: the file row wears the brand's dark garnet, as
+   * garnetpdf.com does, with one glow at the corner of the name; what stands on it takes light words.
+   * The tools: white, with a light tint on the row of tools. The desk around the page (--canvas) is
+   * clearly darker, so the page is the brightest thing in the window and has an edge.
+   * The right end of the file row stays the flat --frame: on Windows the system paints its three
+   * window buttons there in one colour (FRAME_COLOURS in main/platform.ts, kept in step by a test).
+   */
+  --frame: #150d10;
+  --frame-glow: radial-gradient(46% 300% at 4% -60%, rgb(209 31 45 / 0.38), transparent 66%);
+  --frame-line: transparent;
+  --frame-text: #f7f0f2;
+  --frame-text-muted: #c9bcc0;
+  --frame-hover: rgb(255 226 231 / 0.12);
+  --frame-border: rgb(255 226 231 / 0.2);
+  --frame-pending: #ffc56b;
+  --frame-focus: #8db1ff;
+  /* a document that is open but not in front, and the tab of the one in front (a piece of the white
+     rows below that reaches up into the frame: no edge of its own, and it covers the row's line) */
+  --frame-tab: rgb(255 226 231 / 0.08);
+  --frame-open-edge: transparent;
+  --frame-open-foot: var(--surface);
+  --tools-tint: #f4f5f8;
+  --status-ground: #f4f5f8;
+  --tip-ground: #e9ecf1;
+  --start-ground: #e9ecf1;
+  --well: #f1f3f6;
+  /* A quiet fill (the pointer over a button, the mark of the row that is chosen) has to stand out from
+     the ground it lies on as it does on white: a step darker on the light tints, two on the deeper ones. */
+  --tools-hover: #e3e7ed;
+  --ground-hover: #d8dde6;
+  /* small grey words on the desk, as easy to read as they were on the lighter one */
+  --desk-text-muted: #525b69;
+  --page-shadow:
+    0 0 0 1px rgb(16 28 48 / 0.16), 0 1px 3px rgb(16 28 48 / 0.1), 0 10px 28px rgb(16 28 48 / 0.14);
+  --small-page-shadow: 0 0 0 1px rgb(16 28 48 / 0.16), 0 2px 6px rgb(16 28 48 / 0.12);
+  --card-shadow: 0 1px 2px rgb(16 28 48 / 0.07);
   --radius: 6px;
   --space-1: 4px;
   --space-2: 8px;
@@ -84,6 +121,31 @@
   --warning-bg: #3b321f;
   --focus: #8db1ff;
   --shadow: 0 4px 16px #0003;
+  /* The dark look keeps its own quiet frame: every part reads the colours it always had. */
+  --frame: var(--surface-muted);
+  --frame-glow: none;
+  --frame-line: var(--border);
+  --frame-text: var(--text);
+  --frame-text-muted: var(--text-muted);
+  --frame-hover: var(--surface-muted);
+  --frame-border: var(--border);
+  --frame-pending: var(--pending);
+  --frame-focus: var(--focus);
+  --frame-tab: var(--surface-muted);
+  --frame-open-edge: var(--border);
+  /* nothing drawn under the tab in front: the line of the row runs on under it, as it always did */
+  --frame-open-foot: transparent;
+  --tools-tint: var(--surface);
+  --status-ground: transparent;
+  --tip-ground: var(--surface-muted);
+  --start-ground: var(--surface);
+  --well: transparent;
+  --tools-hover: var(--surface-muted);
+  --ground-hover: var(--surface-muted);
+  --desk-text-muted: var(--text-muted);
+  --page-shadow: 0 2px 8px #17213821;
+  --small-page-shadow: 0 1px 4px #10162129;
+  --card-shadow: none;
 }
 * {
   box-sizing: border-box;

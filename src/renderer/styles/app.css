@@ -8,10 +8,17 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  background: var(--surface-muted);
-  border-bottom: 1px solid var(--border);
+  /*
+   * The frame of the window. Its line is drawn inside the row and not as a border, so the tab of the
+   * document in front can cover it and run into the row below; one pixel of padding takes the place of
+   * the border, and nothing in the row moves.
+   */
+  background:
+    var(--frame-glow) no-repeat,
+    var(--frame);
+  box-shadow: inset 0 -1px 0 var(--frame-line);
   -webkit-app-region: drag;
-  padding: 0 8px;
+  padding: 0 8px 1px;
   gap: 12px;
 }
 .brand {
@@ -43,8 +50,11 @@
 .titlebar .document-tab {
   -webkit-app-region: no-drag;
 }
+/* One pixel taller than its tabs (34): the strip reaches over the line of the row, so the tab in front can. */
 .titlebar .tabs {
-  height: 34px;
+  height: 35px;
+  padding-bottom: 1px;
+  margin-bottom: -1px;
   align-self: flex-end;
   overflow: auto;
   flex: 1;
@@ -54,16 +64,18 @@
   max-width: 230px;
   display: flex;
   align-items: center;
-  background: var(--surface-muted);
+  background: var(--frame-tab);
   border: 1px solid transparent;
   border-bottom: 0;
   border-radius: 7px 7px 0 0;
 }
 .document-tab.active {
   background: var(--surface);
-  border-color: var(--border);
-  /* a thin line of the brand red marks the open document */
-  box-shadow: inset 0 2px 0 var(--accent);
+  border-color: var(--frame-open-edge);
+  /* a thin line of the brand red marks the open document; the pixel under the tab lies on the row's line */
+  box-shadow:
+    inset 0 2px 0 var(--accent),
+    0 1px 0 var(--frame-open-foot);
 }
 .document-tab .tab-file {
   color: var(--text-muted);
@@ -141,7 +153,7 @@
   position: absolute;
   top: 0;
   background: white;
-  box-shadow: 0 2px 8px #17213821;
+  box-shadow: var(--page-shadow);
   display: flex;
   justify-content: center;
   align-items: center;
