@@ -231,7 +231,7 @@ const words = (text: string) =>
  */
 export function toolMatch(query: string, title: string, keywords = ''): number {
   const asked = words(query);
-  if (!asked.length) return 1;
+  if (!asked.length) return query.trim() ? 0 : 1;
   const name = title.toLowerCase();
   const whole = query.trim().toLowerCase();
   if (name === whole) return 4;

@@ -4,21 +4,13 @@
   flex-direction: column;
 }
 .titlebar {
-  height: 42px;
+  height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  /*
-   * The frame of the window. Its line is drawn inside the row and not as a border, so the tab of the
-   * document in front can cover it and run into the row below; one pixel of padding takes the place of
-   * the border, and nothing in the row moves.
-   */
-  background:
-    var(--frame-glow) no-repeat,
-    var(--frame);
-  box-shadow: inset 0 -1px 0 var(--frame-line);
+  background: var(--frame);
   -webkit-app-region: drag;
-  padding: 0 8px 1px;
+  padding: 0 8px;
   gap: 12px;
 }
 .brand {
@@ -50,11 +42,8 @@
 .titlebar .document-tab {
   -webkit-app-region: no-drag;
 }
-/* One pixel taller than its tabs (34): the strip reaches over the line of the row, so the tab in front can. */
 .titlebar .tabs {
-  height: 35px;
-  padding-bottom: 1px;
-  margin-bottom: -1px;
+  height: 34px;
   align-self: flex-end;
   overflow: auto;
   flex: 1;
@@ -64,7 +53,7 @@
   max-width: 230px;
   display: flex;
   align-items: center;
-  background: var(--frame-tab);
+  background: var(--frame);
   border: 1px solid transparent;
   border-bottom: 0;
   border-radius: 7px 7px 0 0;
@@ -72,10 +61,7 @@
 .document-tab.active {
   background: var(--surface);
   border-color: var(--frame-open-edge);
-  /* a thin line of the brand red marks the open document; the pixel under the tab lies on the row's line */
-  box-shadow:
-    inset 0 2px 0 var(--accent),
-    0 1px 0 var(--frame-open-foot);
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 .document-tab .tab-file {
   color: var(--text-muted);
@@ -109,6 +95,7 @@
   height: 30px;
 }
 .workspace {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -124,6 +111,8 @@
 }
 .sidebar-scroll {
   overflow: auto;
+  /* Thumbnail height depends on this width, so overflow must never change it. */
+  scrollbar-gutter: stable;
   flex: 1;
   padding: 0 12px 12px;
 }
@@ -131,6 +120,9 @@
   position: relative;
   flex: 1;
   overflow: auto;
+  /* Fit page uses the inner height. Reserve the horizontal track too, including
+     when a wider page elsewhere in the file is just at the overflow boundary. */
+  overflow-x: scroll;
   overscroll-behavior: contain;
   background: var(--canvas);
   outline: none;
@@ -218,6 +210,10 @@
   background: #ffcd3d70;
   border-bottom: 1px solid #c28610;
 }
+.search-highlights mark[data-current='true'] {
+  background: #ffad32b0;
+  outline: 2px solid #9b5700;
+}
 .pdf-link {
   position: absolute;
   z-index: 4;
@@ -240,7 +236,7 @@
   margin: 0 0 18px;
 }
 .statusbar {
-  height: 30px;
+  height: 28px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -270,9 +266,6 @@
 }
 .save-state.unsaved::before {
   background: var(--pending);
-}
-.statusbar .local-mark {
-  color: var(--ok);
 }
 .statusbar input {
   width: 48px;
@@ -341,20 +334,48 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
+.find-panel {
+  position: fixed;
+  z-index: 1200;
+  width: min(440px, calc(100vw - 24px));
+  background: var(--surface-raised);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
 .palette-input {
+  display: block;
   width: 100%;
-  margin-bottom: 12px;
+  margin: 0;
+}
+.find-panel .palette-input:focus-visible {
+  outline-offset: -2px;
 }
 .palette-results {
-  max-height: 360px;
+  max-height: min(320px, calc(100vh - 100px));
   overflow: auto;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
 }
 .palette-results button {
+  height: 40px;
   display: flex;
   width: 100%;
   text-align: left;
   justify-content: flex-start;
   padding: 9px 10px;
+}
+/* Exactly one Find row is selected, even with a stationary pointer over another row. */
+.palette-results button[aria-selected='false']:hover {
+  background: transparent;
+}
+.palette-results button[aria-selected='true'] {
+  background: var(--frame-hover);
+}
+.palette-heading {
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 8px 10px 4px;
 }
 .zoom-marquee {
   position: absolute;
@@ -366,7 +387,6 @@
 .presentation .titlebar,
 .presentation .jobbar,
 .presentation .context-toolbar,
-.presentation .tip,
 .presentation .selection-bar,
 .presentation .sidebar-content,
 .presentation .inspector,

@@ -250,7 +250,6 @@ export class ObjectsController {
       },
       page,
     );
-    useApp.getState().set({ inspector: true });
   }
   beginCrop() {
     const page = this.page(),

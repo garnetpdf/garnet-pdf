@@ -19,27 +19,19 @@
   align-items: center;
   gap: 16px;
   padding: 0 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: transparent;
   font-size: 12px;
 }
 .organize-count {
   font-weight: 600;
   white-space: nowrap;
 }
-.organize-hint {
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
 .organize-size {
   margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-muted);
+  color: var(--desk-text-muted);
 }
 .organize-size input[type='range'] {
   width: 120px;

@@ -177,7 +177,6 @@ export function select(ref: AnnotRef | null, options: { inspector?: boolean } = 
     popup: sameRef(state.popup, ref) ? state.popup : null,
     textSelection: ref ? null : state.textSelection,
   });
-  if (ref && options.inspector) useApp.getState().set({ inspector: true });
 }
 
 function ctx(): PluginContext {

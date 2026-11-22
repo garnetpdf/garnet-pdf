@@ -29,7 +29,7 @@ export function nameForKeychain(app: NamedApp, platform: NodeJS.Platform = proce
 }
 
 /** Height of the app's own title bar (the strip with the document tabs), in CSS pixels. */
-export const TITLE_BAR_HEIGHT = 42;
+export const TITLE_BAR_HEIGHT = 40;
 
 /**
  * Where the three window buttons of a Mac (close, minimise, zoom) sit inside the title bar.
@@ -42,17 +42,17 @@ export const TRAFFIC_LIGHTS = { x: 14, y: (TITLE_BAR_HEIGHT - 14) / 2 };
  * in both looks. On Windows the system's three window buttons start in it too, with dark symbols, so
  * nothing stands out of the empty window while the app loads.
  */
-export const WINDOW_BEFORE_LOAD = '#f7f8fa';
-const SYMBOLS_BEFORE_LOAD = '#273448';
+export const WINDOW_BEFORE_LOAD = '#e9ecf1';
+const SYMBOLS_BEFORE_LOAD = '#222733';
 
 /**
- * The file row behind the three window buttons that Windows draws (minimise, maximise, close): its
+ * The title bar behind the three window buttons that Windows draws (minimise, maximise, close): its
  * colour and the colour of the buttons' symbols, in the light and in the dark look. Windows paints
  * that strip in ONE flat colour, so these are the colours of the row itself at its right end:
- * --frame and --frame-text in renderer/styles/tokens.css (a test keeps the two in step).
+ * --frame and --text in renderer/styles/tokens.css (a test keeps the two in step).
  */
 export const FRAME_COLOURS = {
-  light: { color: '#150d10', symbolColor: '#f7f0f2' },
+  light: { color: WINDOW_BEFORE_LOAD, symbolColor: SYMBOLS_BEFORE_LOAD },
   dark: { color: '#262a32', symbolColor: '#eef0f5' },
 } as const;
 
@@ -65,10 +65,9 @@ export function darkLook(theme: Theme, systemIsDark: boolean): boolean {
 }
 
 /**
- * The strip of the window buttons on Windows. It ends where the line under the file row begins (the
- * row is TITLE_BAR_HEIGHT tall, its last pixel is that line), so the line runs on under the buttons.
+ * The strip of the window buttons on Windows, inset one pixel from the bottom of the title bar.
  * Without a look: as the window opens. With one (index.ts gives it as soon as the page is drawn and
- * asks for its settings): the colours of the file row in that look.
+ * asks for its settings): the colours of the title bar in that look.
  */
 export function windowButtons(dark?: boolean): {
   color: string;
@@ -88,7 +87,7 @@ export function windowButtons(dark?: boolean): {
  *   shadow, rounded corners, full screen and the double-click that zooms or minimises as the user
  *   chose in System Settings.
  * - Windows: the system draws minimise, maximise and close over the right end of the title bar: in the
- *   colour of the empty window at first, then in the colours of the file row (see windowButtons).
+ *   colour of the empty window at first, then in the colours of the title bar (see windowButtons).
  * - Linux: no frame; the app draws its own three buttons.
  */
 export function windowChrome(platform: NodeJS.Platform): BrowserWindowConstructorOptions {

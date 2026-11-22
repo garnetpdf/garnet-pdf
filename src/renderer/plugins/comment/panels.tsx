@@ -89,6 +89,7 @@ export function CommentsPanel() {
     groups.set(a.pageIndex, [...(groups.get(a.pageIndex) || []), a]);
   return (
     <div className="comments-panel" data-testid="comments-panel">
+      {roots.length > 0 && <>
       <div className="comments-filters">
         <select aria-label="Filter comments by type" value={type} onChange={(e) => setType(e.target.value)}>
           <option value="all">All types</option>
@@ -110,7 +111,8 @@ export function CommentsPanel() {
       <div className="comments-count muted">
         {shown.length === roots.length ? `${roots.length} ${roots.length === 1 ? 'comment' : 'comments'}` : `${shown.length} of ${roots.length} comments`}
       </div>
-      {!roots.length && <EmptyState>No comments yet. Pick a tool in the toolbar to add one.</EmptyState>}
+      </>}
+      {!roots.length && <EmptyState>No comments yet. Pick a tool to add one.</EmptyState>}
       {[...groups.entries()].map(([index, list]) => (
         <section key={index} className="comments-page">
           <h3>Page {index + 1}</h3>

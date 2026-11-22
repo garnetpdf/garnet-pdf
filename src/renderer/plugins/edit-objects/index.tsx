@@ -43,7 +43,6 @@ export default definePlugin({
           (item) => c.alt || item.kind !== 'path' || !isBackground(item.bounds, page),
         ),
       onActivate: () => {
-        useApp.getState().set({ inspector: true });
         c.allUses = false;
         c.emit();
       },

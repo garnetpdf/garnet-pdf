@@ -106,7 +106,7 @@ export function Dialog({
       if (e.key === 'Tab') {
         const items = Array.from(
           el?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled),input,select,textarea,[tabindex="0"]',
+            'button:not(:disabled):not([tabindex="-1"]),input,select,textarea,[tabindex="0"]',
           ) || [],
         );
         const first = items[0],

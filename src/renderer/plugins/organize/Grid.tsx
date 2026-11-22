@@ -498,7 +498,6 @@ export function OrganizeGrid({ tab }: { tab: Tab }) {
         <span className="organize-count" aria-live="polite">
           {selection.ids.length && selected.length ? `${plural(selected.length, 'page')} selected of ${pages.length.toLocaleString()}` : plural(pages.length, 'page')}
         </span>
-        <span className="organize-hint">Drag to reorder · drop PDFs or images to insert · double-click to open</span>
         <div className="organize-size">
           <ZoomOut size={14} aria-hidden />
           <Slider

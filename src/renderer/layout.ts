@@ -24,7 +24,6 @@ import {
   ImageDown,
   ImagePlus,
   Images,
-  Info,
   KeyRound,
   ListChecks,
   Lock,
@@ -78,16 +77,16 @@ export interface Job {
   mode: Mode;
   /** The word on the tab. */
   label: string;
-  /** The small words under it: what is inside. */
+  /** Tooltip: what is inside. */
   inside: string;
   icon: Icon;
   row: RowEntry[];
   /** Tools that always live under More (the less used ones). */
-  more?: ToolEntry[];
+  more?: (ToolEntry | 'separator')[];
   /** What the More button of this row is called. */
   moreLabel?: string;
-  /** One line under the row: what to do next. */
-  tip?: [string, string];
+  /** One short sentence beside the tools: what to do next. */
+  tip?: string;
 }
 
 export const JOBS: Job[] = [
@@ -100,11 +99,13 @@ export const JOBS: Job[] = [
       { command: 'edit.text', icon: TextCursorInput },
       { command: 'edit-text.add', icon: Type },
       { command: 'objects.add', icon: ImagePlus },
-      { command: 'objects.replace', icon: Replace, fold: 2 },
-      { command: 'objects.crop', icon: Crop, fold: 2 },
       { command: 'erase.area', icon: Eraser, fold: 2 },
     ],
-    tip: ['Click any text to change it.', 'Click a picture to move it, replace it or delete it.'],
+    more: [
+      { command: 'objects.replace', icon: Replace },
+      { command: 'objects.crop', icon: Crop },
+    ],
+    tip: 'Click any text to change it.',
   },
   {
     mode: 'Organize',
@@ -117,13 +118,14 @@ export const JOBS: Job[] = [
       { command: 'organize.rotateLeft', icon: RotateCcw },
       { command: 'organize.rotateRight', icon: RotateCw },
       { command: 'organize.delete', icon: Trash2 },
-      { command: 'pageTools.extract', icon: CopyPlus, fold: 1 },
+    ],
+    more: [
+      { command: 'pageTools.extract', icon: CopyPlus },
       { command: 'pageTools.split', icon: Scissors, fold: 2 },
       { command: 'pageTools.crop', icon: Crop, fold: 2 },
       { command: 'pageTools.headerFooter', icon: Hash, fold: 2 },
       { command: 'pageTools.watermark', icon: Droplet, fold: 3 },
-    ],
-    more: [
+      'separator',
       { command: 'pageTools.insertBlank' },
       { command: 'pageTools.replace' },
       { command: 'pageTools.deletePages' },
@@ -136,11 +138,7 @@ export const JOBS: Job[] = [
       { command: 'organize.reverse' },
       { command: 'pageTools.interleave' },
     ],
-    moreLabel: 'More page tools',
-    tip: [
-      'Click a page, then pick what to do with it.',
-      'Drag pages to put them in another order.',
-    ],
+    tip: 'Click a page, then pick a tool, or drag pages to reorder.',
   },
   {
     mode: 'Comment',
@@ -177,12 +175,13 @@ export const JOBS: Job[] = [
       },
       { command: 'comment.tool.ink', icon: PencilLine },
       { command: 'comment.tool.stamp', icon: Stamp },
-      'separator',
+    ],
+    more: [
       { command: 'comment.list', icon: MessageSquareText, fold: 2 },
       { command: 'comment.flatten', icon: SquareCheckBig, fold: 2 },
+      { command: 'comment.tool.select' },
     ],
-    more: [{ command: 'comment.tool.select' }],
-    tip: ['Pick a tool, then click or drag on the page.', 'Press Escape to put the tool down.'],
+    tip: 'Pick a tool, then click or drag on the page.',
   },
   {
     mode: 'Fill & Sign',
@@ -196,18 +195,15 @@ export const JOBS: Job[] = [
       { command: 'fillsign.date', icon: Calendar },
       { command: 'fillsign.tick', icon: Check },
       { command: 'fillsign.cross', icon: X },
+    ],
+    more: [
       { command: 'fillsign.dot', icon: CircleCheck, fold: 2 },
-      'separator',
       { command: 'fillsign.highlight', icon: ListChecks, fold: 2 },
       { command: 'fillsign.reset', icon: Undo2, fold: 2 },
-      {
-        group: 'Make it permanent',
-        icon: SquareCheckBig,
-        fold: 2,
-        items: [{ command: 'fillsign.flattenForm' }, { command: 'fillsign.flattenItems' }],
-      },
+      { command: 'fillsign.flattenForm', icon: SquareCheckBig },
+      { command: 'fillsign.flattenItems', icon: SquareCheckBig },
     ],
-    tip: ['Click a box on the page to fill it in.', 'Pick Signature to sign.'],
+    tip: 'Click a box on the page to fill it in.',
   },
   {
     mode: 'Protect',
@@ -219,16 +215,14 @@ export const JOBS: Job[] = [
       { command: 'protect.removePassword', icon: LockOpen },
       'separator',
       { command: 'protect.markArea', icon: RectangleHorizontal },
-      { command: 'protect.markSelection', icon: TextSelect, fold: 2 },
-      { command: 'protect.findRedact', icon: FileSearch, fold: 2 },
-      { command: 'protect.apply', icon: CircleCheck, fold: 1 },
-      'separator',
-      { command: 'protect.sanitize', icon: ShieldCheck, fold: 3 },
+      { command: 'protect.apply', icon: CircleCheck },
     ],
-    tip: [
-      'Mark what to hide, then press Finish blacking out.',
-      'Nothing is removed until you finish.',
+    more: [
+      { command: 'protect.markSelection', icon: TextSelect },
+      { command: 'protect.findRedact', icon: FileSearch },
+      { command: 'protect.sanitize', icon: ShieldCheck },
     ],
+    tip: 'Mark what to hide, then press Finish blacking out.',
   },
   {
     mode: 'Tools',
@@ -241,16 +235,22 @@ export const JOBS: Job[] = [
       { command: 'export.imagesToPdf', icon: Images },
       'separator',
       { command: 'tools.reduceSize', icon: Shrink },
-      { command: 'docPanels.properties', icon: Info, fold: 2 },
     ],
   },
 ];
 
-/** The line under the tabs while no job is picked. */
-export const OPEN_TIP: [string, string] = [
-  'Pick a job above.',
-  'To change a word, choose Edit and click the text.',
-];
+/** File commands, in the order shown by the File menu. */
+export const FILE_MENU = [
+  'view.open',
+  'view.save',
+  'view.saveAs',
+  'view.print',
+  'separator',
+  'tools.reduceSize',
+  'docPanels.properties',
+  'separator',
+  'view.settings',
+] as const;
 
 export const jobFor = (mode: Mode): Job | undefined => JOBS.find((job) => job.mode === mode);
 

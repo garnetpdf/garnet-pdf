@@ -3,6 +3,7 @@ import type { Tab } from '../store';
 import { useApp } from '../store';
 import { PageView, CSS_DPI } from './PageView';
 import { MAX_ZOOM, MIN_ZOOM, stepZoom } from '../zoom';
+import { revealMatch } from './find-view';
 interface Row {
   top: number;
   height: number;
@@ -101,6 +102,10 @@ export function Viewer({ tab }: { tab: Tab }) {
       layout: tab.layout,
       rotation: tab.rotation,
     });
+  const findRequest = useApp((s) => s.findRequest);
+  const hits = useApp((s) => s.hits);
+  const hitIndex = useApp((s) => s.hitIndex);
+  const revealed = useRef(0);
   const scale = tab.zoom * CSS_DPI;
   const rows = useMemo(() => {
     const rows: Row[] = [];
@@ -297,6 +302,20 @@ export function Viewer({ tab }: { tab: Tab }) {
       useApp.getState().updateTab(tab.info.docId, { page: row.pages[0].index });
     }
   };
+  useLayoutEffect(() => {
+    if (!findRequest || revealed.current === findRequest) return;
+    const hit = hits[hitIndex];
+    const el = ref.current;
+    if (!hit || !el) return;
+    if (tab.layout === 'single' && tab.page !== hit.pageIndex) {
+      useApp.getState().updateTab(tab.info.docId, { page: hit.pageIndex });
+      return;
+    }
+    if (revealMatch(hit, tab, el)) {
+      revealed.current = findRequest;
+      onScroll();
+    }
+  }, [findRequest, hits, hitIndex, tab.page, tab.layout, rows]);
   const held = pagesHeld(ref.current);
   return (
     <div

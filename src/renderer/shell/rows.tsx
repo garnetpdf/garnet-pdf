@@ -127,10 +127,19 @@ export function jobUnits(
   host: PluginHost,
   run: Run,
   selection: SelectionItem[],
-): { units: RowUnit[]; more: ((close: () => void) => ReactNode)[] } {
+): { units: RowUnit[]; more: ((close: () => void) => ReactNode)[]; editing: boolean } {
+  const textFormat = host.formatBars.get('text');
+  const textSelection = selection.filter((item) => item.kind === 'text');
+  const editing =
+    job.mode === 'Edit' &&
+    textSelection.length > 0 &&
+    !!textFormat &&
+    (!textFormat.when || textFormat.when(textSelection));
   const units: RowUnit[] = [];
   let separators = 0;
-  for (const entry of job.row) {
+  for (const entry of editing
+    ? job.row.filter((e) => e !== 'separator' && 'command' in e && e.command === 'edit.text')
+    : job.row) {
     if (entry === 'separator') {
       units.push({ id: `sep-${separators++}`, fold: 0, inline: null, separator: true });
       continue;
@@ -237,7 +246,11 @@ export function jobUnits(
         </div>
       ));
   }
-  for (const entry of job.more ?? []) {
+  for (const entry of editing ? [] : (job.more ?? [])) {
+    if (entry === 'separator') {
+      more.push(() => <div role="separator" className="shell-menu-sep" />);
+      continue;
+    }
     const command = host.commands.get(entry.command);
     if (!command) continue;
     more.push((close) => (
@@ -252,5 +265,5 @@ export function jobUnits(
       />
     ));
   }
-  return { units, more };
+  return { units, more, editing };
 }

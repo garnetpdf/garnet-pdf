@@ -53,6 +53,7 @@ export function PageView({
   const notShown: NotShownReason | null = blocked ? 'too-complex' : failed;
   const mode = useApp((s) => s.mode),
     hits = useApp((s) => s.hits),
+    hitIndex = useApp((s) => s.hitIndex),
     scale = tab.zoom * CSS_DPI,
     dpr = window.devicePixelRatio || 1;
   const { docId, revision } = tab.info;
@@ -258,16 +259,16 @@ export function PageView({
         ))}
       </div>
       <div className="search-highlights">
-        {hits
-          .filter((h) => h.pageId === page.id)
-          .flatMap((hit, i) =>
-            hit.quads.map((q, j) => {
+        {hits.flatMap((hit, i) =>
+            hit.pageId !== page.id ? [] : hit.quads.map((q, j) => {
               const xs = [q[0], q[2], q[4], q[6]],
                 ys = [q[1], q[3], q[5], q[7]];
               return (
                 <mark
                   key={`${i}:${j}`}
                   data-testid="search-highlight"
+                  data-hit-index={i}
+                  data-current={hit === hits[hitIndex]}
                   style={{
                     left: Math.min(...xs) * scale,
                     top: Math.min(...ys) * scale,

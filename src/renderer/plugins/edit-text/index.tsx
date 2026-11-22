@@ -1564,7 +1564,7 @@ export default definePlugin({
       { id: 'style', label: 'Bold and italic', render: StyleUnit },
       { id: 'colour', label: 'Colour', render: ColourUnit },
       { id: 'align', label: 'Alignment', fold: 1, render: AlignUnit },
-      { id: 'spacing', label: 'Line spacing', fold: 2, render: SpacingUnit },
+      { id: 'spacing', label: 'Line spacing', menuOnly: true, render: SpacingUnit },
       { id: 'letters', label: 'Letter spacing', menuOnly: true, render: LettersUnit },
     ];
     const provider = ctx.edit.registerProvider({

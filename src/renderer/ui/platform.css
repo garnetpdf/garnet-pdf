@@ -1,7 +1,7 @@
 /*
  * Mac: the system draws its own close, minimise and zoom buttons at the left of the title bar, so the
- * app's three buttons and its name are left out (the name is in the menu bar) and the document tabs
- * start to the right of the system buttons. In full screen the system buttons are gone.
+ * app's three window buttons are left out. The app icon and document tabs start to the right of the
+ * system buttons. In full screen the system buttons are gone.
  */
 .app.mac .titlebar {
   padding-left: 84px;
@@ -10,7 +10,6 @@
 .app.mac.fullscreen .titlebar {
   padding-left: 8px;
 }
-.app.mac .brand,
 .app.mac .window-controls {
   display: none;
 }

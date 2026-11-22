@@ -1,8 +1,8 @@
 /**
- * The parts of the window around the page: the row of jobs, the one-line tip, "Find a tool", the View
+ * The parts of the window around the page: the row of jobs, Find, the View
  * list next to zoom, the names of the side panels and the start screen.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
   ChevronRight,
@@ -10,8 +10,7 @@ import {
   FileText,
   FolderOpen,
   Images,
-  Info,
-  Lightbulb,
+  Search,
   ListFilter,
   ShieldCheck,
   X,
@@ -20,9 +19,8 @@ import type { RecentFile } from '../../shared/ipc';
 import type { PluginHost } from '../plugin-host/host';
 import type { Mode } from '../plugin-host/types';
 import type { Tab } from '../store';
-import { JOBS, START_JOBS, type StartJob } from '../layout';
+import { FILE_MENU, JOBS, START_JOBS, type StartJob } from '../layout';
 import { NAMES, toolMatch } from '../names';
-import { Dialog } from '../ui';
 import { keys } from '../ui/platform';
 import { MenuButton, MenuItem } from './menu';
 import appMark from '../../../resources/icon.svg';
@@ -32,13 +30,50 @@ export function JobBar({
   mode,
   onMode,
   onFindTool,
+  host,
+  run,
 }: {
   mode: Mode;
   onMode: (mode: Mode) => void;
   onFindTool: () => void;
+  host: PluginHost;
+  run: (id: string) => void;
 }) {
   return (
     <div className="jobbar">
+      <MenuButton className="file-menu-button" name="File" label="File">
+        {(close) =>
+          FILE_MENU.map((id, i) => {
+            if (id === 'separator')
+              return <div key={i} role="separator" className="shell-menu-sep" />;
+            const command = host.commands.get(id);
+            if (!command) return null;
+            const Icon = command.icon;
+            return (
+              <MenuItem
+                key={id}
+                aria-label={command.title}
+                icon={Icon ? <Icon size={16} /> : <FileText size={16} />}
+                shortcut={
+                  command.shortcut
+                    ? keys(command.shortcut)
+                    : id === 'docPanels.properties'
+                      ? keys('Alt+Enter')
+                      : undefined
+                }
+                disabled={command.enabled ? !command.enabled() : false}
+                onClick={() => {
+                  close();
+                  run(id);
+                }}
+              >
+                {command.title}
+              </MenuItem>
+            );
+          })
+        }
+      </MenuButton>
+      <span className="separator" />
       <div role="group" aria-label="Jobs" className="jobs">
         {JOBS.map((job) => {
           const on = mode === job.mode;
@@ -52,11 +87,7 @@ export function JobBar({
               title={`${job.label}: ${job.inside}`}
               onClick={() => onMode(on ? 'View' : job.mode)}
             >
-              <job.icon size={18} />
-              <span className="job-name">
-                {job.label}
-                <small>{job.inside}</small>
-              </span>
+              <span className="job-name">{job.label}</span>
             </button>
           );
         })}
@@ -66,53 +97,36 @@ export function JobBar({
   );
 }
 
-/** The box that opens "Find a tool": type what you want to do. */
+/** One entry point for words in the file and tools. */
 export function FindToolBox({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
       className="find-tool"
-      aria-label="Find a tool"
-      title={`Find a tool (${keys('Ctrl+K')})`}
+      aria-label="Find a word or a tool"
+      title={`Find a word or a tool (${keys('Ctrl+K')})`}
       onClick={onClick}
     >
-      <Lightbulb size={16} />
-      <span className="find-tool-long">
-        Find a tool, like <b>password</b>
-      </span>
-      <span className="find-tool-short">Find a tool</span>
-      <kbd className="shortcut">{keys('Ctrl+K')}</kbd>
+      <Search size={16} />
+      <span>Find a word or a tool</span>
     </button>
   );
 }
 
-/** One line that says what to do next. */
-export function Tip({ text, onHide }: { text: [string, string]; onHide: () => void }) {
-  return (
-    <div className="tip" role="note" data-testid="tip">
-      <Info size={14} />
-      <span className="tip-text">
-        <b>{text[0]}</b> {text[1]}
-      </span>
-      <button type="button" className="tip-hide" onClick={onHide}>
-        Hide tips
-      </button>
-    </div>
-  );
-}
-
 /**
- * "Find a tool": every tool by its name. It also answers to the other words people use for a tool
+ * Find: words in the document first, then every tool by its name. It also answers to the other words people use for a tool
  * (merge, compress, redact, extract).
  */
 export function FindTool({
   host,
   hasDocument,
+  onFindDocument,
   onClose,
   run,
 }: {
   host: PluginHost;
   hasDocument: boolean;
+  onFindDocument: (query: string) => void;
   onClose: () => void;
   run: (id: string) => void;
 }) {
@@ -127,47 +141,159 @@ export function FindTool({
       .map((x) => x.c);
     // the list of tools does not change while the box is open
   }, [query, host]);
+  const documentQuery = hasDocument && query.trim() ? query.trim() : '';
+  const [selected, setSelected] = useState(-1);
+  const input = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const rows = [
+    ...(documentQuery
+      ? [
+          {
+            id: 'document',
+            title: `Find "${documentQuery}" in this document`,
+            icon: Search,
+            shortcut: '',
+          },
+        ]
+      : []),
+    ...found,
+  ];
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const [place, setPlace] = useState({ top: 40, right: 12, height: 30 });
+  useLayoutEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const position = () => {
+      const anchor = document.querySelector('.find-tool')?.getBoundingClientRect();
+      setPlace({
+        top: anchor?.top ?? 44,
+        right: anchor ? window.innerWidth - anchor.right : 12,
+        height: anchor?.height ?? 30,
+      });
+    };
+    position();
+    input.current?.focus();
+    const outside = (e: PointerEvent) => {
+      if (!panel.current?.contains(e.target as Node)) {
+        // Closing Find must not also edit or select the page underneath the click.
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const outsideClick = (e: MouseEvent) => {
+      if (!panel.current?.contains(e.target as Node)) {
+        e.preventDefault();
+        e.stopPropagation();
+        close.current();
+      }
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close.current();
+      }
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outsideClick, true);
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('resize', position);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', outsideClick, true);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('resize', position);
+      previous?.focus({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    results.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selected, query]);
+  const choose = (index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    onClose();
+    if (row.id === 'document') onFindDocument(documentQuery);
+    else run(row.id);
+  };
   return (
-    <Dialog title="Find a tool" onClose={onClose}>
+    <div
+      ref={panel}
+      role="dialog"
+      aria-label="Find"
+      className="find-panel"
+      style={{ top: place.top, right: place.right }}
+    >
       <input
+        ref={input}
         className="palette-input"
+        style={{ height: place.height }}
         aria-label="What do you want to do?"
-        placeholder="What do you want to do? Try password, merge or smaller"
+        aria-controls="find-results"
+        aria-activedescendant={rows[selected] ? `find-result-${selected}` : undefined}
+        placeholder="Type a word, or what you want to do"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          const value = e.target.value;
+          setQuery(value);
+          setSelected(value.trim() ? 0 : -1);
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && found.length) {
+          if (e.nativeEvent.isComposing) return;
+          if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
             e.preventDefault();
-            onClose();
-            run(found[0].id);
+            setSelected(
+              (at) =>
+                at < 0
+                  ? e.key === 'ArrowDown'
+                    ? 0
+                    : rows.length - 1
+                  : (at + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length,
+            );
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (selected >= 0) choose(selected);
           }
         }}
       />
-      <div className="palette-results" data-testid="tool-results">
-        {found.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            onClick={() => {
-              onClose();
-              run(c.id);
-            }}
-          >
-            {c.icon ? <c.icon size={16} /> : <ListFilter size={16} />}
-            <span>{c.title}</span>
-            <span className="shortcut">{c.shortcut && keys(c.shortcut)}</span>
-          </button>
-        ))}
-        {!found.length && (
+      <div className="palette-results" data-testid="tool-results" ref={results}>
+        <div id="find-results" role="listbox" aria-label="Find results">
+          {rows.map((row, index) => (
+            <div key={row.id} role="presentation">
+              {found.length > 0 && index === (documentQuery ? 1 : 0) && (
+                <div className="palette-heading" role="presentation">
+                  Tools
+                </div>
+              )}
+              <button
+                id={`find-result-${index}`}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={selected === index}
+                data-testid={row.id === 'document' ? 'find-in-document' : undefined}
+                onMouseMove={() => setSelected(index)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(index)}
+              >
+                {row.icon ? <row.icon size={16} /> : <ListFilter size={16} />}
+                <span>{row.title}</span>
+                <span className="shortcut">{row.shortcut && keys(row.shortcut)}</span>
+              </button>
+            </div>
+          ))}
+        </div>
+        {!rows.length && (
           <p className="muted palette-empty">
-            No tool by that name. Try another word, like sign, merge or password.
+            Nothing by that name. Try another word, like sign, merge or password.
           </p>
         )}
         {!hasDocument && found.length > 0 && (
           <p className="muted palette-empty">Most tools need a PDF open first.</p>
         )}
       </div>
-    </Dialog>
+    </div>
   );
 }
 
@@ -243,7 +369,7 @@ export function ViewMenu({
   );
 }
 
-/** The names of the side panels: the two most used, and the rest under More. */
+/** One picker with the name of the current side panel. */
 export function SideTabs({
   current,
   panels,
@@ -255,58 +381,26 @@ export function SideTabs({
   onPick: (id: string) => void;
   onHide: () => void;
 }) {
-  // The panel is narrower in a window up to 1100 pixels wide: one name has room beside More there.
-  const narrow = useMedia('(max-width: 1100px)');
-  // How many names stand beside More: two; one while a panel from under More is in front (its name is
-  // then on More, and needs the room) or the window is narrow; none while both are so. Every name can
-  // be read whole at every size.
-  const other = panels.findIndex((p) => p.id === current) >= 2;
-  const beside = narrow ? (current === panels[0].id || !current ? 1 : 0) : other ? 1 : 2;
-  const front = panels.slice(0, beside),
-    rest = panels.slice(beside);
-  const inRest = rest.find((p) => p.id === current);
-  const tab = (p: { id: string; title: string }, extra = '') => (
-    <button
-      key={p.id}
-      type="button"
-      className={`side-tab${extra}`}
-      aria-label={p.title}
-      aria-pressed={current === p.id}
-      onClick={() => onPick(p.id)}
-    >
-      {p.title}
-    </button>
-  );
+  const front = panels.find((p) => p.id === current) ?? panels[0];
   return (
     <div className="side-tabs" role="group" aria-label="Side panels">
-      {front.map((p) => tab(p))}
-      {rest.length > 0 && (
-        <MenuButton
-          className="side-tab side-more"
-          name="More panels"
-          label={inRest ? inRest.title : 'More'}
-          pressed={!!inRest}
-          title="More panels"
-        >
-          {(close) => (
-            <>
-              {rest.map((p) => (
-                <MenuItem
-                  key={p.id}
-                  icon={current === p.id ? <Check size={14} /> : null}
-                  checked={current === p.id}
-                  onClick={() => {
-                    close();
-                    onPick(p.id);
-                  }}
-                >
-                  {p.title}
-                </MenuItem>
-              ))}
-            </>
-          )}
-        </MenuButton>
-      )}
+      <MenuButton className="panel-picker" name={front.title} label={front.title}>
+        {(close) =>
+          panels.map((p) => (
+            <MenuItem
+              key={p.id}
+              icon={current === p.id ? <Check size={14} /> : null}
+              checked={current === p.id}
+              onClick={() => {
+                close();
+                onPick(p.id);
+              }}
+            >
+              {p.title}
+            </MenuItem>
+          ))
+        }
+      </MenuButton>
       <button
         type="button"
         className="icon-button side-close"
@@ -318,19 +412,6 @@ export function SideTabs({
       </button>
     </div>
   );
-}
-
-/** True while the window answers to a media rule (its width, mostly). */
-function useMedia(rule: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(rule).matches);
-  useEffect(() => {
-    const media = window.matchMedia(rule);
-    const update = () => setMatches(media.matches);
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, [rule]);
-  return matches;
 }
 
 /** The first screen: the hello, Open, the recent files, and eight jobs by name. */
@@ -358,7 +439,10 @@ export function StartScreen({
               <br />
               <span className="start-accent">Your workspace.</span>
             </h1>
-            <p>Open a PDF and click what you want to change. Everything stays on your computer.</p>
+            <p>
+              Open a PDF, choose Edit, then click what you want to change. Everything stays on your
+              computer.
+            </p>
             <div className="start-open">
               <button type="button" className="primary open-primary" onClick={onOpen}>
                 <FolderOpen size={18} />
@@ -423,22 +507,15 @@ export function StartScreen({
   );
 }
 
-/** A button of the file row: a picture and its word. */
-export function FileButton({
+/** An accessible picture button in the title bar. */
+export function QuickButton({
   label,
-  word,
   shortcut,
-  small,
   children,
   ...props
 }: {
-  /** Its name for a screen reader and in the tooltip. */
   label: string;
-  /** The word on it (the name, unless the name is longer). */
-  word?: string;
   shortcut?: string;
-  /** May fall back to its picture alone in a narrow window. */
-  small?: boolean;
   children: ReactNode;
   disabled?: boolean;
   onClick: () => void;
@@ -446,13 +523,12 @@ export function FileButton({
   return (
     <button
       type="button"
-      className={`file-button${small ? ' file-button-small' : ''}`}
+      className="quick-button"
       aria-label={label}
       title={shortcut ? `${label} (${keys(shortcut)})` : label}
       {...props}
     >
       {children}
-      <span>{word ?? label}</span>
     </button>
   );
 }

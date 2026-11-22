@@ -24,6 +24,7 @@ export interface AppState {
   query: string;
   hits: SearchHit[];
   hitIndex: number;
+  findRequest: number;
   findOpen: boolean;
   caseSensitive: boolean;
   wholeWord: boolean;
@@ -51,6 +52,7 @@ export const useApp = create<AppState>((set) => ({
   query: '',
   hits: [],
   hitIndex: 0,
+  findRequest: 0,
   findOpen: false,
   caseSensitive: false,
   wholeWord: false,

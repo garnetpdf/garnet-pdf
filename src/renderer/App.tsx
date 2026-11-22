@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,18 +7,13 @@ import {
   ChevronRight,
   CircleHelp,
   FileText,
-  FolderOpen,
-  Lightbulb,
   Maximize2,
   Minus,
   Plus,
-  Printer,
   Redo2,
   Save,
-  SaveAll,
   Search,
   Settings,
-  ShieldCheck,
   SlidersHorizontal,
   Undo2,
   X,
@@ -50,9 +45,10 @@ import appMark from '../../resources/icon.svg';
 import appMarkSmall from '../../resources/icon-small.svg';
 import { redactionPending, saveProtection, shell } from './actions';
 import { Button, Dialog, EmptyState, IconButton, Tabs, Toast } from './ui';
-import { jobFor, JOBS, OPEN_TIP, type StartJob } from './layout';
+import { jobFor, JOBS, type StartJob } from './layout';
 import { NEEDS } from './names';
-import { FileButton, FindTool, JobBar, SideTabs, StartScreen, Tip, ViewMenu } from './shell/chrome';
+import { QuickButton, FindTool, JobBar, SideTabs, StartScreen, ViewMenu } from './shell/chrome';
+import { firstMatchInView } from './viewer/find-view';
 import { ToolRow } from './shell/ToolRow';
 import { jobUnits } from './shell/rows';
 import { SelectionBar } from './shell/SelectionBar';
@@ -461,6 +457,32 @@ export function App() {
     [fullscreen, setFullscreen] = useState(false),
     // Pages the last search had to leave out (too complex to show, or text that cannot be read).
     [unsearched, setUnsearched] = useState(0);
+  // Pages uses the whole desk. Keep the reading panel mounted so its state survives.
+  const [pagesPanel, setPagesPanel] = useState('');
+  const sidebarVisible = !!(state.mode === 'Organize' ? pagesPanel : state.sidebar);
+  const readingPanel = useRef<HTMLDivElement>(null);
+  const readingPlace = useRef(0);
+  const wasPages = useRef(false);
+  useEffect(
+    () =>
+      useApp.subscribe((next, previous) => {
+        // Read the scroll before React hides the panel, not after display:none has removed its geometry.
+        if (next.mode === 'Organize' && previous.mode !== 'Organize')
+          readingPlace.current = readingPanel.current?.scrollTop ?? 0;
+      }),
+    [],
+  );
+  useLayoutEffect(() => {
+    if (state.mode !== 'Organize' && wasPages.current) {
+      setPagesPanel('');
+      if (readingPanel.current) readingPanel.current.scrollTop = readingPlace.current;
+    }
+    wasPages.current = state.mode === 'Organize';
+  }, [state.mode]);
+  const pickPanel = (sidebar: string) => {
+    if (state.mode === 'Organize') setPagesPanel(sidebar);
+    else state.set({ sidebar });
+  };
   const mac = state.platform === 'darwin';
   const printCancel = useRef(false),
     draggedTab = useRef<string | null>(null);
@@ -520,8 +542,7 @@ export function App() {
     if (t) useApp.getState().updateTab(t.info.docId, { rotation: (t.rotation + 90) % 360 });
   };
   actions.fullscreen = () => window.garnet.window.fullscreen(!fullscreen);
-  actions.sidebar = () =>
-    useApp.getState().set({ sidebar: useApp.getState().sidebar ? '' : 'Thumbnails' });
+  actions.sidebar = () => pickPanel(sidebarVisible ? '' : state.sidebar || 'Thumbnails');
   actions.layout = () => {
     const t = activeTab();
     if (t) {
@@ -762,6 +783,7 @@ export function App() {
       state.set({ hits: [] });
       return;
     }
+    state.set({ hits: [], hitIndex: -1 });
     const controller = new AbortController();
     const skipped = new Set<number>();
     const timer = setTimeout(() => {
@@ -786,7 +808,7 @@ export function App() {
                 if (!controller.signal.aborted) setUnsearched(skipped.size);
                 return;
               }
-              if (data && typeof data === 'object' && 'hit' in data)
+              if (!controller.signal.aborted && data && typeof data === 'object' && 'hit' in data)
                 useApp.getState().set({
                   hits: [
                     ...useApp.getState().hits,
@@ -797,8 +819,10 @@ export function App() {
           },
         )
         .then((hits) => {
-          state.set({ hits, hitIndex: 0 });
-          if (hits.length) state.updateTab(tab.info.docId, { page: hits[0].pageIndex });
+          if (controller.signal.aborted) return;
+          const current = activeTab();
+          if (!current || current.info.docId !== tab.info.docId) return;
+          state.set({ hits, hitIndex: firstMatchInView(hits, current), findRequest: useApp.getState().findRequest + 1 });
         })
         .catch((e) => {
           if (!controller.signal.aborted) toast(String(e));
@@ -906,14 +930,110 @@ export function App() {
     { id: 'History', title: 'History' },
   ];
   const row = tab && job ? jobUnits(job, host, execute, selection) : null;
-  const tipText = !state.settings.showTips || !tab ? null : job ? job.tip : OPEN_TIP;
+  const hint = state.settings.showTips && !row?.editing ? job?.tip : undefined;
   // The panel at the right holds the options of what is selected (a picture, a comment) and of the
   // comment tool in use. Text has none there: its font and size are in the row of tools.
-  const optionsFor = selection.filter((item) => host.inspectors.has(item.kind));
+  const optionsFor = selection.filter(
+    (item) =>
+      host.inspectors.has(item.kind) && (state.mode !== 'Comment' || item.kind === 'annotation'),
+  );
   // The button that opens it is there only when it has something to show.
   const hasOptions =
-    state.mode === 'Comment' ||
+    (state.mode === 'Comment' &&
+      (optionsFor.length > 0 ||
+        [...host.commands.values()].some(
+          (c) =>
+            c.id.startsWith('comment.tool.') &&
+            !['comment.tool.select', 'comment.tool.stamp'].includes(c.id) &&
+            c.active?.(),
+        ))) ||
     (['Edit', 'Fill & Sign'].includes(state.mode) && optionsFor.length > 0);
+  useEffect(() => {
+    if (!hasOptions && state.inspector) state.set({ inspector: false });
+  }, [hasOptions, state.inspector]);
+  // The reading panel keeps its own DOM and scroll even if another panel is opened during Pages.
+  const renderSidebar = (shownPanel: string, visible: boolean) => {
+    if (!tab) return null;
+    return (
+      <aside className={`sidebar-content${visible ? '' : ' away'}`} aria-label="Side panel">
+        <SideTabs
+          current={shownPanel}
+          panels={sidePanels}
+          onPick={pickPanel}
+          onHide={() => pickPanel('')}
+        />
+        <div
+          className="sidebar-scroll"
+          data-panel={shownPanel}
+          ref={shownPanel === state.sidebar ? readingPanel : undefined}
+        >
+          {shownPanel === 'Thumbnails' ? (
+            <ThumbnailSidebar tab={tab} />
+          ) : shownPanel === 'Bookmarks' && !host.panels.left.has('Bookmarks') ? (
+            <Outline
+              items={tab.info.outline}
+              onPage={(page) => state.updateTab(tab.info.docId, { page })}
+            />
+          ) : shownPanel === 'History' ? (
+            <>
+              <button
+                className="history-item"
+                aria-current={journal.position === 0}
+                onClick={() =>
+                  void engine.call('core.gotoHistory', { docId: tab.info.docId, position: 0 })
+                }
+              >
+                Opened document
+              </button>
+              {journal.steps.map((step, i) => (
+                <button
+                  className="history-item"
+                  aria-current={journal.position === i + 1}
+                  key={i}
+                  onClick={() =>
+                    void engine.call('core.gotoHistory', {
+                      docId: tab.info.docId,
+                      position: i + 1,
+                    })
+                  }
+                >
+                  {step}
+                </button>
+              ))}
+              {host.getLocalHistory().steps.map((s, i) => (
+                <div className="history-item" key={`local-${i}`}>
+                  Demo: {s}
+                </div>
+              ))}
+            </>
+          ) : shownPanel === 'Search results' ? (
+            state.hits.length ? (
+              state.hits.map((hit, i) => (
+                <button
+                  key={i}
+                  className="search-result"
+                  onClick={() => {
+                    state.set({ hitIndex: i, findRequest: state.findRequest + 1 });
+                  }}
+                >
+                  Page {hit.pageIndex + 1}: {state.query}
+                </button>
+              ))
+            ) : (
+              <EmptyState>Find text with Ctrl+F.</EmptyState>
+            )
+          ) : host.panels.left.has(shownPanel) ? (
+            (() => {
+              const Component = host.panels.left.get(shownPanel)!.component;
+              return <Component />;
+            })()
+          ) : (
+            <EmptyState>Nothing to show here.</EmptyState>
+          )}
+        </div>
+      </aside>
+    );
+  };
   return (
     <div
       className={`app ${state.presentation ? 'presentation' : ''}${mac ? ' mac' : ''}${fullscreen ? ' fullscreen' : ''}`}
@@ -934,62 +1054,36 @@ export function App() {
       <header className="titlebar">
         <div className="brand">
           <img src={appMarkSmall} alt="" />
-          <span>Garnet PDF</span>
+          {!tab && <span>Garnet PDF</span>}
         </div>
-        {/* The file row: the same on every screen, with or without a document. */}
-        <div className="file-row" role="toolbar" aria-label="File">
-          <FileButton
-            label="Open files"
-            word="Open"
-            shortcut="Ctrl+O"
-            onClick={() => execute('view.open')}
-          >
-            <FolderOpen size={16} />
-          </FileButton>
-          <FileButton
-            label="Save"
-            shortcut="Ctrl+S"
-            disabled={!tab}
-            onClick={() => execute('view.save')}
-          >
-            <Save size={16} />
-          </FileButton>
-          <FileButton
-            label="Save as"
-            shortcut="Ctrl+Shift+S"
-            disabled={!tab}
-            onClick={() => execute('view.saveAs')}
-          >
-            <SaveAll size={16} />
-          </FileButton>
-          <FileButton
-            label="Print"
-            shortcut="Ctrl+P"
-            disabled={!tab}
-            onClick={() => execute('view.print')}
-          >
-            <Printer size={16} />
-          </FileButton>
-          <span className="separator" />
-          <FileButton
-            label="Undo"
-            shortcut="Ctrl+Z"
-            small
-            disabled={!canUndo}
-            onClick={() => execute('view.undo')}
-          >
-            <Undo2 size={16} />
-          </FileButton>
-          <FileButton
-            label="Redo"
-            shortcut="Ctrl+Shift+Z"
-            small
-            disabled={!canRedo}
-            onClick={() => execute('view.redo')}
-          >
-            <Redo2 size={16} />
-          </FileButton>
-        </div>
+        {tab && (
+          <div className="quick-actions" role="toolbar" aria-label="Quick actions">
+            <QuickButton
+              label="Save"
+              shortcut="Ctrl+S"
+              disabled={!tab}
+              onClick={() => execute('view.save')}
+            >
+              <Save size={16} />
+            </QuickButton>
+            <QuickButton
+              label="Undo"
+              shortcut="Ctrl+Z"
+              disabled={!canUndo}
+              onClick={() => execute('view.undo')}
+            >
+              <Undo2 size={16} />
+            </QuickButton>
+            <QuickButton
+              label="Redo"
+              shortcut="Ctrl+Shift+Z"
+              disabled={!canRedo}
+              onClick={() => execute('view.redo')}
+            >
+              <Redo2 size={16} />
+            </QuickButton>
+          </div>
+        )}
         <Tabs>
           {state.tabs.map((t) => (
             <div
@@ -1014,6 +1108,8 @@ export function App() {
             >
               <button
                 role="tab"
+                aria-label={t.file.name}
+                aria-description={t.info.dirty ? 'Not saved yet' : undefined}
                 aria-selected={t.info.docId === state.activeId}
                 title={t.file.name}
                 onClick={() => {
@@ -1040,25 +1136,9 @@ export function App() {
           the bar, and a bar with nothing to take hold of cannot be moved.
         */}
         <div className="titlebar-grip" data-testid="titlebar-grip" aria-hidden="true" />
-        <div className="file-row file-row-end" role="toolbar" aria-label="Find and settings">
-          {tab ? (
-            <FileButton
-              label="Find a word"
-              shortcut="Ctrl+F"
-              small
-              onClick={() => execute('view.find')}
-            >
-              <Search size={16} />
-            </FileButton>
-          ) : (
-            <FileButton label="Find a tool" shortcut="Ctrl+K" onClick={() => setFindTool(true)}>
-              <Lightbulb size={16} className="bulb" />
-            </FileButton>
-          )}
-          <FileButton label="Settings" small onClick={() => setSettingsOpen(true)}>
-            <Settings size={16} />
-          </FileButton>
-        </div>
+        <QuickButton label="Settings" onClick={() => setSettingsOpen(true)}>
+          <Settings size={16} />
+        </QuickButton>
         <div
           className="window-controls"
           style={state.platform === 'win32' ? { visibility: 'hidden', width: 138 } : undefined}
@@ -1085,6 +1165,8 @@ export function App() {
           mode={state.mode}
           onMode={(mode) => state.set({ mode })}
           onFindTool={() => setFindTool(true)}
+          host={host}
+          run={execute}
         />
       )}
       {tab && job && row && (
@@ -1093,7 +1175,7 @@ export function App() {
             label={`${job.label} tools`}
             units={row.units}
             more={row.more}
-            moreLabel={job.moreLabel}
+            hint={hint}
             trailing={
               hasOptions ? (
                 <button
@@ -1112,9 +1194,6 @@ export function App() {
           />
         </div>
       )}
-      {tipText && (
-        <Tip text={tipText} onHide={() => void host.ctx.settings.set({ showTips: false })} />
-      )}
       {tab?.info.repaired && (
         <div className="notice" role="status">
           <CircleHelp size={15} />
@@ -1127,82 +1206,15 @@ export function App() {
       )}
       {tab ? (
         <div className="workspace">
-          {state.sidebar && (
-            <aside className="sidebar-content" aria-label="Side panel">
-              <SideTabs
-                current={state.sidebar}
-                panels={sidePanels}
-                onPick={(id) => state.set({ sidebar: id })}
-                onHide={() => state.set({ sidebar: '' })}
-              />
-              <div className="sidebar-scroll" data-panel={state.sidebar}>
-                {state.sidebar === 'Thumbnails' ? (
-                  <ThumbnailSidebar tab={tab} />
-                ) : state.sidebar === 'Bookmarks' && !host.panels.left.has('Bookmarks') ? (
-                  <Outline
-                    items={tab.info.outline}
-                    onPage={(page) => state.updateTab(tab.info.docId, { page })}
-                  />
-                ) : state.sidebar === 'History' ? (
-                  <>
-                    <button
-                      className="history-item"
-                      aria-current={journal.position === 0}
-                      onClick={() =>
-                        void engine.call('core.gotoHistory', { docId: tab.info.docId, position: 0 })
-                      }
-                    >
-                      Opened document
-                    </button>
-                    {journal.steps.map((step, i) => (
-                      <button
-                        className="history-item"
-                        aria-current={journal.position === i + 1}
-                        key={i}
-                        onClick={() =>
-                          void engine.call('core.gotoHistory', {
-                            docId: tab.info.docId,
-                            position: i + 1,
-                          })
-                        }
-                      >
-                        {step}
-                      </button>
-                    ))}
-                    {host.getLocalHistory().steps.map((s, i) => (
-                      <div className="history-item" key={`local-${i}`}>
-                        Demo: {s}
-                      </div>
-                    ))}
-                  </>
-                ) : state.sidebar === 'Search results' ? (
-                  state.hits.length ? (
-                    state.hits.map((hit, i) => (
-                      <button
-                        key={i}
-                        className="search-result"
-                        onClick={() => {
-                          state.set({ hitIndex: i });
-                          state.updateTab(tab.info.docId, { page: hit.pageIndex });
-                        }}
-                      >
-                        Page {hit.pageIndex + 1}: {state.query}
-                      </button>
-                    ))
-                  ) : (
-                    <EmptyState>Find text with Ctrl+F.</EmptyState>
-                  )
-                ) : host.panels.left.has(state.sidebar) ? (
-                  (() => {
-                    const Component = host.panels.left.get(state.sidebar)!.component;
-                    return <Component />;
-                  })()
-                ) : (
-                  <EmptyState>Nothing to show here.</EmptyState>
-                )}
-              </div>
-            </aside>
-          )}
+          {state.sidebar &&
+            renderSidebar(
+              state.sidebar,
+              sidebarVisible && (state.mode !== 'Organize' || pagesPanel === state.sidebar),
+            )}
+          {state.mode === 'Organize' &&
+            pagesPanel &&
+            pagesPanel !== state.sidebar &&
+            renderSidebar(pagesPanel, true)}
           <div className="viewer-container">
             <Viewer tab={tab} />
             <SelectionBar run={execute} />
@@ -1215,6 +1227,12 @@ export function App() {
                   autoFocus
                   value={state.query}
                   onChange={(e) => state.set({ query: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && state.hitIndex >= 0 && state.hits.length) {
+                      e.preventDefault();
+                      state.set({ hitIndex: firstMatchInView(state.hits, tab), findRequest: state.findRequest + 1 });
+                    }
+                  }}
                 />
                 <span className="muted">
                   {state.hits.length
@@ -1246,12 +1264,11 @@ export function App() {
                   <IconButton
                     key={step}
                     label={step < 0 ? 'Previous match' : 'Next match'}
-                    disabled={!state.hits.length}
+                    disabled={state.hitIndex < 0 || !state.hits.length}
                     onClick={() => {
                       const hitIndex =
                         (state.hitIndex + step + state.hits.length) % state.hits.length;
-                      state.set({ hitIndex });
-                      state.updateTab(tab.info.docId, { page: state.hits[hitIndex].pageIndex });
+                      state.set({ hitIndex, findRequest: state.findRequest + 1 });
                     }}
                   >
                     {step < 0 ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
@@ -1303,9 +1320,9 @@ export function App() {
           onJob={(start) => void startJob(start).catch((e) => toast(String(e)))}
         />
       )}
-      <footer className="statusbar">
-        <div>
-          {tab ? (
+      {tab && (
+        <footer className="statusbar">
+          <div>
             <>
               <IconButton
                 label="Previous page"
@@ -1338,68 +1355,64 @@ export function App() {
                 <ChevronRight size={13} />
               </IconButton>
             </>
-          ) : (
-            <span>Ready</span>
-          )}
-        </div>
-        <div>
-          {tab && (
-            <>
-              <span className={`save-state ${tab.info.dirty ? 'unsaved' : ''}`}>
-                {tab.info.dirty ? 'Not saved yet' : 'Saved'}
-              </span>
-              <span className="separator" />
-            </>
-          )}
-          <span className="status-private">
-            <ShieldCheck size={13} className="local-mark" />
-            Nothing leaves this computer
-          </span>
-          {tab && (
-            <>
-              <span className="separator status-private" />
-              <ViewMenu
-                tab={tab}
-                hand={state.hand}
-                sidebar={!!state.sidebar}
-                onLayout={(layout) => state.updateTab(tab.info.docId, { layout })}
-                run={execute}
-              />
-              <div className="status-zoom" role="group" aria-label="Zoom controls">
-                <IconButton label="Zoom out" onClick={() => execute('view.zoomOut')}>
-                  <Minus size={14} />
-                </IconButton>
-                <select
-                  aria-label="Zoom"
-                  className="zoom-select"
-                  data-zoom={tab.zoom}
-                  value={tab.fit ? `fit-${tab.fit}` : String(tab.zoom)}
-                  onChange={(e) => setZoom(e.target.value)}
+          </div>
+          <div>
+            {tab && (
+              <>
+                <span
+                  className={`save-state ${tab.info.dirty ? 'unsaved' : ''}`}
+                  title={`${tab.info.dirty ? 'Not saved yet.' : 'Saved on this computer.'} Nothing leaves this computer.`}
                 >
-                  {!tab.fit &&
-                    ![0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].includes(
-                      tab.zoom,
-                    ) && <option value={tab.zoom}>{Math.round(tab.zoom * 100)}%</option>}
-                  {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].map((v) => (
-                    <option key={v} value={v}>
-                      {v * 100}%
+                  {tab.info.dirty ? 'Not saved yet' : 'Saved'}
+                </span>
+                <span className="separator" />
+              </>
+            )}
+            {tab && (
+              <>
+                <ViewMenu
+                  tab={tab}
+                  hand={state.hand}
+                  sidebar={sidebarVisible}
+                  onLayout={(layout) => state.updateTab(tab.info.docId, { layout })}
+                  run={execute}
+                />
+                <div className="status-zoom" role="group" aria-label="Zoom controls">
+                  <IconButton label="Zoom out" onClick={() => execute('view.zoomOut')}>
+                    <Minus size={14} />
+                  </IconButton>
+                  <select
+                    aria-label="Zoom"
+                    className="zoom-select"
+                    data-zoom={tab.zoom}
+                    value={tab.fit ? `fit-${tab.fit}` : String(tab.zoom)}
+                    onChange={(e) => setZoom(e.target.value)}
+                  >
+                    {!tab.fit &&
+                      ![0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].includes(
+                        tab.zoom,
+                      ) && <option value={tab.zoom}>{Math.round(tab.zoom * 100)}%</option>}
+                    {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64].map((v) => (
+                      <option key={v} value={v}>
+                        {v * 100}%
+                      </option>
+                    ))}
+                    <option value="fit-width">
+                      Fit width{tab.fit === 'width' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
                     </option>
-                  ))}
-                  <option value="fit-width">
-                    Fit width{tab.fit === 'width' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
-                  </option>
-                  <option value="fit-page">
-                    Fit page{tab.fit === 'page' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
-                  </option>
-                </select>
-                <IconButton label="Zoom in" onClick={() => execute('view.zoomIn')}>
-                  <Plus size={14} />
-                </IconButton>
-              </div>
-            </>
-          )}
-        </div>
-      </footer>
+                    <option value="fit-page">
+                      Fit page{tab.fit === 'page' ? ` (${Math.round(tab.zoom * 100)}%)` : ''}
+                    </option>
+                  </select>
+                  <IconButton label="Zoom in" onClick={() => execute('view.zoomIn')}>
+                    <Plus size={14} />
+                  </IconButton>
+                </div>
+              </>
+            )}
+          </div>
+        </footer>
+      )}
       {settingsOpen && (
         <Dialog title="Settings" onClose={() => setSettingsOpen(false)}>
           <label className="field">
@@ -1477,7 +1490,7 @@ export function App() {
               onChange={(e) => void host.ctx.settings.set({ showTips: e.target.checked })}
             />
           </label>
-          <p className="settings-help">One line under the tools that says what to do next.</p>
+          <p className="settings-help">A short hint beside the tools.</p>
           <SpellingSettings />
           <About />
         </Dialog>
@@ -1493,6 +1506,14 @@ export function App() {
         <FindTool
           host={host}
           hasDocument={!!tab}
+          onFindDocument={(query) => {
+            const current = activeTab();
+            state.set({ query, findOpen: true,
+              ...(query === state.query && current && state.hitIndex >= 0 && state.hits.length
+                ? { hitIndex: firstMatchInView(state.hits, current), findRequest: state.findRequest + 1 }
+                : { hitIndex: -1 }),
+            });
+          }}
           onClose={() => setFindTool(false)}
           run={execute}
         />

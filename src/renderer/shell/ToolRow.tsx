@@ -81,8 +81,10 @@ export function ToolRow({
   more = [],
   moreLabel = 'More',
   trailing,
+  hint,
 }: {
   label: string;
+  hint?: string;
   units: RowUnit[];
   /** What always lives under More. */
   more?: ((close: () => void) => ReactNode)[];
@@ -91,6 +93,8 @@ export function ToolRow({
   trailing?: ReactNode;
 }) {
   const row = useRef<HTMLDivElement>(null);
+  const hintNode = useRef<HTMLSpanElement>(null);
+  const [hintShown, setHintShown] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
   const widths = useRef(new Map<string, number>());
   const [hidden, setHidden] = useState<Set<string>>(new Set());
@@ -121,6 +125,16 @@ export function ToolRow({
       more.length > 0,
     );
     for (const id of [...next]) if (!known.has(id)) next.delete(id);
+    const allWidth =
+      units.reduce((sum, u) => sum + (widths.current.get(u.id) ?? 0), 0) +
+      Math.max(0, units.length - 1) * GAP +
+      (more.length ? moreWidth + GAP : 0);
+    const showHint =
+      !!hint &&
+      next.size === 0 &&
+      unseen.length === 0 &&
+      allWidth + (hintNode.current?.getBoundingClientRect().width ?? 0) + 24 <= el.clientWidth;
+    if (showHint !== hintShown) setHintShown(showHint);
     if (next.size !== hidden.size || [...next].some((id) => !hidden.has(id))) setHidden(next);
   });
   useLayoutEffect(() => {
@@ -173,6 +187,15 @@ export function ToolRow({
             <ChevronDown size={12} className="caret" />
           </button>
         )}
+        {hint && (
+          <span
+            ref={hintNode}
+            className="job-hint"
+            style={{ visibility: hintShown ? 'visible' : 'hidden' }}
+          >
+            {hint}
+          </span>
+        )}
       </div>
       {trailing && <div className="tool-row-trailing">{trailing}</div>}
       {open && hasMore && (
@@ -210,6 +233,7 @@ export function ToolMenuItem({
 }) {
   return (
     <MenuItem
+      aria-label={title}
       icon={Icon ? <Icon size={16} /> : null}
       shortcut={shortcut}
       aria-pressed={pressed}

@@ -1,37 +1,16 @@
-/*
- * The rows around the page (Garnet PDF 0.6): the file row that never changes, the six jobs, the row of
- * tools of the job that is picked, the one-line tip, the names of the side panels, the bottom bar and
- * the start screen. Colours, radius and type are the application's own tokens.
- */
+/* The three rows above the page, the side panel, the bottom bar and the start screen. */
 
-/* Row 1: the file row. Which file am I in, and the things every file needs. */
 .titlebar {
   gap: 2px;
-  padding: 0 8px 1px 12px;
+  padding: 0 8px 0 16px;
   min-width: 0;
 }
-/* Windows high contrast draws no shadows: there the line under the row is a border again, as it was. */
-@media (forced-colors: active) {
-  .titlebar {
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 0;
-  }
-}
-/*
- * What stands on the frame reads the frame's colours through the usual names, so every button, picture
- * and line in the row follows without a rule of its own. The strip of tabs and the tab in front are
- * left out: that tab is a piece of the rows below and keeps their colours. So does a tab that pages are
- * being dragged onto: it is lit in the light blue of a selection (organize.css) and keeps dark words.
- */
-.titlebar > :not(.tabs),
-.titlebar .document-tab:not(.active, .organize-tab-target) {
-  --text: var(--frame-text);
-  --text-muted: var(--frame-text-muted);
-  --surface-muted: var(--frame-hover);
-  --border: var(--frame-border);
-  --pending: var(--frame-pending);
-  --focus: var(--frame-focus);
-  color: var(--text);
+.titlebar :is(.quick-button, .window-controls button, .document-tab button):hover:not(:disabled),
+.jobbar button:hover:not(:disabled),
+.context-toolbar button:not([role^='menuitem']):hover:not(:disabled, [aria-pressed='true']),
+.side-tabs button:hover:not(:disabled),
+.statusbar button:hover:not(:disabled) {
+  background: var(--frame-hover);
 }
 .brand {
   padding: 0;
@@ -46,38 +25,20 @@
   width: 20px;
   height: 20px;
 }
-.file-row {
+.quick-actions {
   display: flex;
   align-items: center;
   gap: 2px;
   flex: none;
 }
-.file-row-end {
-  margin: 0 6px 0 4px;
-}
-.file-row .separator {
-  margin: 0 6px;
-  flex: none;
-}
-.file-button {
+.quick-button {
+  width: 30px;
   height: 30px;
-  padding: 0 9px;
-  font-weight: 500;
-  white-space: nowrap;
+  padding: 0;
   flex: none;
+  color: var(--text);
 }
-.file-button svg {
-  color: var(--text-muted);
-}
-.file-button svg.bulb,
-.find-tool svg {
-  color: var(--pending);
-}
-/*
- * The strip of tabs. The file row leaves it less room than it had, so it scrolls sideways (the wheel
- * moves it, and the tab in front is always brought into sight): no open document is ever out of reach.
- * The tab in front keeps its name and its close button; the others give way first.
- */
+/* The tab strip scrolls sideways and always brings the tab in front into sight. */
 .titlebar .tabs {
   margin-left: 10px;
   overflow-x: auto;
@@ -89,7 +50,7 @@
   display: none;
 }
 .document-tab {
-  min-width: 46px;
+  min-width: 96px;
   flex: 0 1 230px;
 }
 /* (as wide as its name, never wider than the strip: it is whole even where the strip is narrow) */
@@ -101,6 +62,9 @@
 .titlebar-grip {
   flex: 0 0 72px;
   align-self: stretch;
+}
+.titlebar:not(:has(.document-tab)) .titlebar-grip {
+  flex-grow: 1;
 }
 .document-tab > button:first-child {
   min-width: 0;
@@ -115,17 +79,29 @@
   flex: none;
 }
 
-/* Row 2: the jobs. */
+/* Row 2: File and six plain job names, with one search button at the right. */
 .jobbar {
-  height: 56px;
+  height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  gap: 4px;
+  padding: 0 16px;
+  box-shadow: inset 0 -1px 0 var(--border);
+  background: var(--frame);
   min-width: 0;
+}
+.jobbar > .separator {
+  flex: none;
+}
+.file-menu-button {
+  height: 30px;
+  font-weight: 500;
+}
+.file-menu-button .caret,
+.panel-picker .caret,
+.find-tool svg {
+  color: var(--text-muted);
 }
 .jobs {
   display: flex;
@@ -133,90 +109,64 @@
   gap: 2px;
   flex: 1;
   min-width: 0;
+  height: 100%;
 }
 .job {
-  height: 44px;
-  padding: 0 13px 0 11px;
-  gap: 9px;
-  font-weight: 500;
-  font-size: 13.5px;
+  position: relative;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  font-weight: 600;
   white-space: nowrap;
-  text-align: left;
   flex: none;
-}
-.job svg {
-  width: 18px;
-  height: 18px;
-  color: var(--text-muted);
 }
 .job-name {
   display: block;
   line-height: 1.2;
 }
-.job small {
-  display: block;
-  margin-top: 1px;
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--text-muted);
-}
 .job[aria-pressed='true'] {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--job-active);
   font-weight: 600;
 }
-.job[aria-pressed='true'] svg {
-  color: var(--accent);
-}
-.job[aria-pressed='true'] small {
-  color: var(--accent);
-  opacity: 0.85;
+.job[aria-pressed='true']::after {
+  position: absolute;
+  inset: auto 12px 0;
+  height: 2px;
+  background: var(--accent);
+  content: '';
 }
 .find-tool {
-  height: 32px;
-  width: 300px;
-  padding: 0 10px;
-  gap: 8px;
+  height: 30px;
+  width: 440px;
+  max-width: calc(100vw - 660px);
+  padding: 0 9px;
   justify-content: flex-start;
   border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface-muted);
+  background: var(--surface);
   color: var(--text-muted);
   white-space: nowrap;
-  overflow: hidden;
   flex: none;
-}
-.find-tool b {
-  font-weight: 500;
-  color: var(--text);
-}
-.find-tool-short {
-  display: none;
-}
-.find-tool kbd {
-  font:
-    500 11px Inter,
-    sans-serif;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 5px;
-  background: var(--surface);
 }
 
 /* Row 3: the tools of the chosen job. Every tool has a word. */
 .context-toolbar {
-  height: 44px;
+  height: 42px;
+  position: relative;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--border);
-  padding: 0 12px;
+  padding: 0 16px;
   gap: 8px;
-  justify-content: flex-start;
-  /* a light tint under the white row of jobs, so the two rows read as two */
-  background: var(--tools-tint);
-  --surface-muted: var(--tools-hover);
+  background: var(--frame);
   min-width: 0;
+}
+.context-toolbar::after {
+  position: absolute;
+  inset: auto 0 0;
+  border-bottom: 1px solid var(--border);
+  content: '';
+  pointer-events: none;
 }
 .tool-row-wrap {
   display: flex;
@@ -226,11 +176,20 @@
   min-width: 0;
 }
 .tool-row {
+  position: relative;
   flex: 1;
   min-width: 0;
-  height: 44px;
+  height: 42px;
   gap: 2px;
   overflow: hidden;
+  white-space: nowrap;
+  background: var(--frame);
+}
+.job-hint {
+  position: absolute;
+  right: 0;
+  color: var(--text-muted);
+  font-size: 12px;
   white-space: nowrap;
 }
 .tool-row-trailing {
@@ -268,6 +227,9 @@
 .tool[aria-pressed='true'] svg {
   color: var(--select);
 }
+.context-toolbar .tool[aria-pressed='true'] svg {
+  color: inherit;
+}
 .has-menu .caret {
   width: 12px;
   height: 12px;
@@ -291,7 +253,7 @@
   margin: 0;
 }
 
-/* A list opened from a button: More, Shapes, View, the other side panels. */
+/* A list opened from a button: File, More, Shapes, View or the side panels. */
 .shell-menu {
   position: fixed;
   z-index: 1200;
@@ -315,7 +277,12 @@
   justify-content: flex-start;
   text-align: left;
   font-weight: 500;
+  font-size: 13px;
+  color: var(--text);
   white-space: nowrap;
+}
+.shell-menu button[role^='menuitem']:disabled {
+  color: var(--text-muted);
 }
 .shell-menu-icon {
   display: grid;
@@ -438,85 +405,49 @@ select.text-format {
   color: var(--text-muted);
 }
 
-/* One line that says what to do next. */
-.tip {
-  height: 32px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 0 14px;
-  background: var(--tip-ground);
-  --surface-muted: var(--ground-hover);
-  border-bottom: 1px solid var(--border);
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.tip svg {
-  color: var(--select);
-}
-.tip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.tip b {
-  color: var(--text);
-  font-weight: 600;
-}
-.tip-hide {
-  margin-left: auto;
-  min-height: 24px;
-  padding: 2px 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-  flex: none;
-}
-
-/* The side panel: names, not pictures. */
+/* The side panel has one named picker and a close button. */
 .sidebar-content {
   width: 244px;
+  background: var(--frame);
+}
+/* Keep thumbnail dimensions and the saved scroll while Pages uses the whole desk. */
+.sidebar-content.away {
+  position: absolute;
+  inset: 0 auto 0 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .side-tabs {
   display: flex;
   flex: none;
-  gap: 1px;
-  padding: 8px 4px 6px;
-  border-bottom: 1px solid var(--border);
+  align-items: center;
+  gap: 4px;
+  padding: 6px 16px;
+  background: var(--frame);
   white-space: nowrap;
-  overflow: hidden;
 }
-.side-tab {
+.panel-picker {
   height: 26px;
   min-height: 26px;
-  padding: 0 4px;
-  gap: 2px;
-  border-radius: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  flex: none;
-}
-.side-tab[aria-pressed='true'] {
-  background: var(--surface-muted);
-  color: var(--text);
+  padding: 0;
+  border-left: 0;
   font-weight: 600;
 }
 .side-tabs .side-close {
   margin-left: auto;
-  width: 22px;
+  width: 24px;
   height: 24px;
   min-height: 24px;
-  padding: 4px 3px;
+  padding: 3px;
   color: var(--text-muted);
   flex: none;
 }
-/* the small pages lie on a tint, as the page lies on the desk */
 .sidebar-scroll {
-  padding-top: 10px;
-  background: var(--well);
-  --surface-muted: var(--tools-hover);
+  padding-top: 6px;
+  background: var(--frame);
+}
+.sidebar-scroll button:hover:not(:disabled, [aria-current='true']) {
+  background: var(--frame-hover);
 }
 
 /* The panel at the right: options of what is selected. */
@@ -563,9 +494,8 @@ select.text-format {
 /* Bottom bar: where am I, is it saved, how big. */
 .statusbar {
   font-size: 12px;
-  background: var(--status-ground);
-  --surface-muted: var(--tools-hover);
-  padding: 0 12px;
+  background: var(--frame);
+  padding: 0 16px;
   white-space: nowrap;
   min-width: 0;
 }
@@ -585,11 +515,6 @@ select.text-format {
 .statusbar input {
   font-weight: 500;
   color: var(--text);
-}
-.status-private {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 .status-button {
   height: 22px;
@@ -626,7 +551,7 @@ select.text-format {
   min-height: 0;
   overflow: auto;
   /* the start screen: its buttons and tiles are white cards on a tint */
-  background: var(--start-ground);
+  background: var(--frame);
   display: flex;
   justify-content: center;
   padding: 20px 0;
@@ -645,7 +570,6 @@ select.text-format {
   width: 56px;
   height: 56px;
   display: block;
-  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--accent) 24%, transparent));
 }
 .start-intro h1 {
   margin: 16px 0 10px;
@@ -730,7 +654,9 @@ select.text-format {
   border-radius: 8px;
   justify-content: flex-start;
   text-align: left;
-  --surface-muted: var(--ground-hover);
+}
+.recent-file:hover:not(:disabled) {
+  background: var(--frame-hover);
 }
 .recent-file img {
   width: 28px;
@@ -837,38 +763,14 @@ select.text-format {
 }
 
 /* Smaller windows: the words stay. What does not fit in the row of tools goes under More (ToolRow.tsx). */
-@media (max-width: 1400px) {
+@media (width < 1000px) {
   .find-tool {
-    width: 170px;
+    max-width: none;
+    width: 30px;
+    padding: 0;
+    justify-content: center;
   }
-  .find-tool-long {
-    display: none;
-  }
-  .find-tool-short {
-    display: inline;
-  }
-}
-@media (max-width: 1280px) {
-  .find-tool {
-    width: 128px;
-  }
-  .find-tool kbd {
-    display: none;
-  }
-}
-@media (max-width: 1220px) {
-  .job small {
-    display: none;
-  }
-  .job {
-    height: 34px;
-  }
-  .jobbar {
-    height: 46px;
-  }
-}
-@media (max-width: 1180px) {
-  .file-button-small > span {
+  .find-tool span {
     display: none;
   }
 }
@@ -884,41 +786,16 @@ select.text-format {
     font-size: 32px;
   }
 }
-@media (max-width: 960px) {
-  .brand > span {
-    display: none;
-  }
-  .brand {
-    margin-right: 4px;
-  }
-}
 @media (max-width: 900px) {
   .job {
     padding: 0 9px;
   }
-  .job svg {
-    display: none;
-  }
-  .status-private {
-    display: none;
-  }
   .titlebar .tabs {
     margin-left: 4px;
   }
-  .document-tab:not(.active) > button:first-child span,
-  .document-tab:not(.active) .icon-button {
-    display: none;
-  }
-  .document-tab:not(.active) {
-    min-width: 34px;
-    flex: none;
-  }
-  /* the handle of the window and the buttons of the file row give some of their room to the tabs */
+  /* Keep an empty grip while giving the file tabs more room. */
   .titlebar-grip {
     flex-basis: 44px;
-  }
-  .file-button {
-    padding: 0 7px;
   }
   .start-inner {
     width: calc(100% - 48px);
@@ -957,4 +834,50 @@ select.text-format {
   .start-open {
     gap: 10px;
   }
+}
+
+/* Windows high contrast drops shadows, so its row dividers use a border in the same space. */
+@media (forced-colors: active) {
+  .jobbar {
+    position: relative;
+  }
+  .jobbar::before {
+    position: absolute;
+    inset: auto 0 0;
+    border-bottom: 1px solid CanvasText;
+    content: '';
+    pointer-events: none;
+  }
+  .context-toolbar::after {
+    border-bottom-color: CanvasText;
+  }
+  .job[aria-pressed='true']::after {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .document-tab.active {
+    border-top: 2px solid Highlight;
+  }
+}
+
+.file-menu-button {
+  padding-left: 0;
+  border-left: 0;
+}
+:root[data-theme='dark'] .document-tab.active:not(.organize-tab-target) {
+  background: #2f333c;
+}
+.context-toolbar button {
+  font-weight: 500;
+}
+
+.context-toolbar button[aria-pressed='true']:not([role^='menuitem']) {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--job-active);
+}
+
+/* A dragged page still marks its destination blue when hovering brings that file to the front. */
+.titlebar .document-tab.organize-tab-target {
+  background: var(--select-soft);
 }
